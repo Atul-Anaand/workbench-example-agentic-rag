@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -24,7 +25,7 @@ from langchain_core.output_parsers import StrOutputParser, JsonOutputParser
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 from langchain_community.tools.tavily_search import TavilySearchResults
 
-from chatui.utils import database, nim
+from chatui.utils import database, nim, sheet_tools
 
 
 # Tavily related parameters and exceptions
@@ -385,6 +386,7 @@ def duckdb_agent(state):
 
     def read_sheet_merged(path, sheet_name):
         raw = pd.read_excel(path, sheet_name=sheet_name, header=None)
+        raw = sheet_tools.trim_to_table(raw)
         if raw.empty or len(raw) < 2:
             return raw
         row0 = [str(x).strip().lower() if pd.notna(x) else "" for x in raw.iloc[0]]
@@ -415,7 +417,16 @@ def duckdb_agent(state):
             df = raw.iloc[1:].copy()
             df.columns = merged
             
-        df.columns = [str(c).replace(' ', '_').replace('-', '_').replace('/', '_').replace('.', '_').replace('#', '') for c in df.columns]
+        # Any character that is not a letter, digit or underscore becomes "_" (e.g. "Lines (SKUxBatch)").
+        # Names are de-duplicated so two headers cannot collapse into one.
+        cleaned, seen = [], {}
+        for c in df.columns:
+            name = re.sub(r"[^0-9A-Za-z_]+", "_", str(c)).strip("_") or "col"
+            n = seen.get(name, 0)
+            seen[name] = n + 1
+            cleaned.append(name if n == 0 else name + "_" + str(n + 1))
+        df.columns = cleaned
+        df = sheet_tools.coerce_numeric(sheet_tools.melt_date_columns(df))
         return df
 
     try:
@@ -431,10 +442,14 @@ def duckdb_agent(state):
                 except Exception as e:
                     print("[DuckDB Agent] Sheet skip:", sheet_name, e)
                     continue
-                safe_sheet = str(sheet_name).replace(' ', '_').replace('-', '_')
+                safe_sheet = re.sub(r"[^0-9A-Za-z_]+", "_", str(sheet_name)).strip("_") or "sheet"
                 table_name = "file_" + str(i) + "_" + safe_sheet
-                con.register(table_name, df)
-                desc = con.execute("DESCRIBE " + table_name).fetchall()
+                try:
+                    con.register(table_name, df)
+                    desc = con.execute("DESCRIBE " + table_name).fetchall()
+                except Exception as e:
+                    print("[DuckDB Agent] Sheet skip (cannot register):", sheet_name, e)
+                    continue
                 schema_lines.append("Table: " + table_name + " (Source: " + filename + " | Sheet: " + str(sheet_name) + ")")
                 for row in desc:
                     schema_lines.append("  - " + str(row[0]) + " (" + str(row[1]) + ")")

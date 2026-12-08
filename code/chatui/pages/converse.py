@@ -1240,6 +1240,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
             
             if files_to_ingest:
                 database.upload_files(files_to_ingest)
+                for _name, _reason in database.LOAD_FAILURES:
+                    gr.Warning(f"Could not read {_name}: {_reason}. It was NOT added to the context.")
             progress(0.75, desc="Cleaning Up")
             time.sleep(0.75)
             return {
@@ -1520,6 +1522,20 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                        gr.update(show_label=False), gr.update(value=None))
 
                 database.upload_files(doc_paths)
+
+                if database.LOAD_FAILURES:
+                    _lines = "\n".join(f"- {n}: {r}" for n, r in database.LOAD_FAILURES)
+                    _ok = len(doc_paths) - len(database.LOAD_FAILURES)
+                    _msg = ("**Some files could not be read and were NOT added to the context:**\n" + _lines +
+                            ("\n\nContinuing with the files that did load." if _ok > 0
+                             else "\n\nNo file could be read, so I have stopped here."))
+                    yield (gr.update(value={"text": "", "files": []}),
+                           chat_history + [[text or "[Document uploaded]", _msg]],
+                           gr.update(show_label=False), gr.update(value=None))
+                    if _ok <= 0:
+                        return
+                    if rag_args:   # keep the warning in the chat history above the coming answer
+                        rag_args = tuple(rag_args[:-1]) + (chat_history + [[text or "[Document uploaded]", _msg]],)
 
                 question = text or "Summarize the uploaded document."
                 yield from _my_build_stream(question, *rag_args)

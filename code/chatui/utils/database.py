@@ -174,6 +174,59 @@ class StructuredDocxLoader:
         )]
 
 
+class StructuredPDFLoader:
+    """
+    PDF loader that needs no NLTK data (the Unstructured loader fails offline).
+    One Document per page with the page number in metadata, so answers can cite pages.
+    Text comes from poppler's `pdftotext -layout` (keeps table columns aligned);
+    pages with no text layer fall back to OCR (pdftoppm + tesseract).
+    """
+
+    MIN_CHARS = 25
+
+    def __init__(self, file_path: str):
+        self.file_path = file_path
+
+    def _run(self, cmd, timeout=180):
+        import subprocess
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, check=True)
+
+    def _ocr_page(self, page: int) -> str:
+        import tempfile, os, glob
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(["pdftoppm", "-r", "200", "-png", "-f", str(page), "-l", str(page), self.file_path, os.path.join(tmp, "pg")])
+            imgs = sorted(glob.glob(os.path.join(tmp, "pg*.png")))
+            if not imgs:
+                return ""
+            out = self._run(["tesseract", imgs[0], "stdout", "-l", "eng"], timeout=300)
+            return out.stdout.decode("utf-8", errors="ignore")
+
+    def load(self):
+        from langchain_core.documents import Document
+        raw = self._run(["pdftotext", "-layout", self.file_path, "-"]).stdout.decode("utf-8", errors="ignore")
+        pages = raw.split("\f")
+        if pages and not pages[-1].strip():
+            pages = pages[:-1]
+        docs, ocr_pages = [], 0
+        for i, text in enumerate(pages, start=1):
+            text = text.strip()
+            if len(text) < self.MIN_CHARS:
+                try:
+                    text = self._ocr_page(i).strip()
+                    ocr_pages += 1 if text else 0
+                except Exception as e:
+                    print(f"[Documents] ⚠ OCR failed on page {i} of {os.path.basename(self.file_path)}: {e}")
+                    text = ""
+            if text:
+                docs.append(Document(page_content=text,
+                                     metadata={"source": self.file_path, "format": "pdf", "page": i}))
+        if not docs:
+            raise ValueError("no readable text found (no text layer and OCR returned nothing)")
+        if ocr_pages:
+            print(f"[Documents] OCR used on {ocr_pages} page(s) of {os.path.basename(self.file_path)}")
+        return docs
+
+
 class StructuredHTMLLoader:
     """
     HTML loader that preserves document structure as markdown.
@@ -396,15 +449,20 @@ def upload(urls: List[str]):
 
 ## Helper functions
 
+# (file name, reason) for every file the last load could not read; the UI reports these.
+LOAD_FAILURES: List[Any] = []
+
+
 def load_documents_from_files(file_paths: List[str]) -> List[Any]:
     """Load and return documents from supported file types."""
     docs = []
+    LOAD_FAILURES.clear()
 
     for fpath in file_paths:
         ext = os.path.splitext(fpath)[-1].lower()
 
         loader_cls = {
-            ".pdf": UnstructuredPDFLoader,
+            ".pdf": StructuredPDFLoader,
             ".txt": TextLoader,
             ".md": TextLoader,
             ".csv": CSVLoader,
@@ -420,6 +478,7 @@ def load_documents_from_files(file_paths: List[str]) -> List[Any]:
 
         if loader_cls is None:
             print(f"[Documents] ⚠ Skipping unsupported file type: {os.path.basename(fpath)} (supported: .pdf, .txt, .md, .csv, .docx, .pptx, .xlsx, .html, .htm, .eml)")
+            LOAD_FAILURES.append((os.path.basename(fpath), "unsupported file type"))
             continue
 
         try:
@@ -427,7 +486,9 @@ def load_documents_from_files(file_paths: List[str]) -> List[Any]:
             docs.append(loaded)
             print(f"[Documents] ✓ Loaded {os.path.basename(fpath)}")
         except Exception as e:
-            print(f"[Documents] ✗ Failed to load {os.path.basename(fpath)}: {e}")
+            reason = (str(e).strip().splitlines() or [type(e).__name__])[0][:160] or type(e).__name__
+            print(f"[Documents] ✗ Failed to load {os.path.basename(fpath)}: {reason}")
+            LOAD_FAILURES.append((os.path.basename(fpath), reason))
 
     return [item for sublist in docs for item in sublist]
 
