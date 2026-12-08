@@ -1875,11 +1875,16 @@ def _stream_predict(
             actions = {}
             config = RunnableConfig(recursion_limit=RECURSION_LIMIT)
 
+            # Show the question in the chat window immediately, before the first
+            # graph node finishes (the first node can take minutes on a local model).
+            yield gr.update(value={"text": "", "files": []}), chat_history + [[question, "⏳ Working on it..."]], gr.update(show_label=False), gr.update(value=None)
+
             # Map graph node names to user-facing progress messages
             stage_messages = {
                 "retrieve": "🔍 Searching your documents...",
                 "grade_documents": "✅ Checking document relevance...",
                 "websearch": "🌐 Searching the web...",
+                "duckdb_agent": "📊 Analysing your spreadsheets...",
                 "generate": "✍️ Generating answer...",
             }
 
