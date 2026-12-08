@@ -58,11 +58,12 @@ LOCAL_LLM_ENABLED = os.getenv("LOCAL_LLM_ENABLED", "true").lower() in {
 }
 LOCAL_LLM_HOST = os.getenv("LOCAL_LLM_HOST", "host.docker.internal")
 LOCAL_LLM_PORT = os.getenv("LOCAL_LLM_PORT", "11434")
-LOCAL_LLM_MODEL = "qwen3.5:9b"
-LOCAL_GRADER_MODEL = "qwen3.5:9b"
+# Defaults for every role (router, graders, generator). Override with env vars.
+LOCAL_LLM_MODEL = os.getenv("LOCAL_LLM_MODEL", "qwen4-wb:latest")
+LOCAL_GRADER_MODEL = os.getenv("LOCAL_GRADER_MODEL", LOCAL_LLM_MODEL)
 
 # List of local Ollama models for the dropdown
-_FALLBACK_LOCAL_MODELS = ["qwen3.5:9b", "gemma4:12b", "alpha-route:latest"]
+_FALLBACK_LOCAL_MODELS = ["qwen4-wb:latest", "qwen3.5:9b", "gemma4:12b", "alpha-route:latest"]
 # Models hidden from the dropdown (duplicates of a tuned variant).
 # qwen4:35b-a3b has the same weights as qwen4-wb:latest, which adds tuned settings.
 HIDDEN_LOCAL_MODELS = {"qwen4:35b-a3b"}
