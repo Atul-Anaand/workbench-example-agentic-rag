@@ -64,3 +64,8 @@ code/output.log
 *.swo
 .*.swp*.bak.*
 *.bak
+# Customer / trial data must never be committed
+uploads/
+output_local/
+customer_trials/
+*.xlsb
