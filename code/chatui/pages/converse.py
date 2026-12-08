@@ -1885,9 +1885,11 @@ def _stream_predict(
                 "grade_documents": "✅ Checking document relevance...",
                 "websearch": "🌐 Searching the web...",
                 "duckdb_agent": "📊 Analysing your spreadsheets...",
+                "chat": "💬 Answering...",
                 "generate": "✍️ Generating answer...",
             }
 
+            node_name = ""
             for output in app.stream(inputs, config=config):
                 actions.update(output)
                 node_name = next(iter(output.keys()), "")
@@ -1897,6 +1899,11 @@ def _stream_predict(
                 for key, value in output.items():
                     final_value = value
             print("[Query] ✓ Response delivered to the chat window")
+
+            # Direct chat answers: no report, chart or PDF.
+            if node_name == "chat":
+                yield gr.update(value={"text": "", "files": []}), chat_history + [[question, final_value["generation"]]], gr.update(show_label=False), gr.update(value=None)
+                return
             
             # Save the report to disk BEFORE yielding to the UI
             import datetime

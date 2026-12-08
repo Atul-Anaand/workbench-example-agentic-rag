@@ -27,11 +27,16 @@ def compile_graph():
     workflow.add_node("duckdb_agent", graph.duckdb_agent)  # retrieve
     workflow.add_node("grade_documents", graph.grade_documents)  # grade documents
     workflow.add_node("generate", graph.generate)  # generate
+    workflow.add_node("chat", graph.chat_answer)  # direct answer, no retrieval
 
     # Build graph
     def is_excel_route(state):
         import glob
-        # Engineering Standard: Check the deterministic folder instead of UI state
+        # Local (Ollama) mode: classify the question into data | docs | chat.
+        # (Previously any spreadsheet in the landing zone forced every question to DuckDB.)
+        if state.get("router_use_nim", False):
+            return {"data": "duckdb_agent", "docs": "vectorstore", "chat": "chat"}[graph.classify_intent(state)]
+        # Remote mode: unchanged behaviour.
         excel_files = glob.glob("/project/uploads/*.xlsx") + glob.glob("/project/uploads/*.csv")
         if excel_files:
             print(f"[Router] → Detected {len(excel_files)} Excel files in landing zone. Routing to DuckDB Agent.")
@@ -44,8 +49,10 @@ def compile_graph():
             "websearch": "websearch",
             "vectorstore": "retrieve",
             "duckdb_agent": "duckdb_agent",
+            "chat": "chat",
         },
     )
+    workflow.add_edge("chat", END)
     
     workflow.add_edge("retrieve", "grade_documents")
     workflow.add_conditional_edges(

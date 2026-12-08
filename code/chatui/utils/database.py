@@ -558,6 +558,20 @@ def get_retriever():
     return retriever
 
 
+def get_ingested_document_names():
+    """Names of ingested non-spreadsheet documents (spreadsheets go to DuckDB, not the vector store)."""
+    try:
+        vs = Chroma(collection_name="rag-chroma", embedding_function=OllamaEmbeddings(), persist_directory="/project/data")
+        names = set()
+        for meta in vs.get(include=["metadatas"]).get("metadatas", []):
+            src = (meta or {}).get("source", "")
+            if src and not src.lower().endswith(('.xlsx', '.xls', '.csv')):
+                names.add(os.path.basename(src))
+        return sorted(names)
+    except Exception:
+        return []
+
+
 def get_ingested_excel_paths():
     """Fallback to retrieve Excel file paths directly from ChromaDB."""
     try:

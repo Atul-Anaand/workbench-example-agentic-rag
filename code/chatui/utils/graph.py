@@ -559,6 +559,103 @@ def duckdb_agent(state):
         error_msg = "DuckDB execution failed: " + str(e) + NL + traceback.format_exc()
         print("[DuckDB Agent] ERROR:", error_msg)
         return {"documents": [Document(page_content="=== EXACT DATA ANALYSIS RESULTS ===" + NL + "Error: " + error_msg, metadata={"source": "duckdb_engine"})]}
+### Intent routing (data | docs | chat) and direct chat answers
+
+CHAT_CAVEAT = ("\n\n---\n*Answered from the model's built-in knowledge only (no documents, "
+               "spreadsheets or web were used). It may be incomplete or out of date - verify important facts.*")
+
+
+def _ollama_generate(ip, port, model, prompt, num_predict, temperature=0.0, timeout=600):
+    """Call Ollama's native API with thinking disabled (the OpenAI-style endpoint cannot do that)."""
+    import requests
+    r = requests.post(
+        f"http://{ip}:{port or '11434'}/api/generate",
+        json={"model": model, "prompt": prompt, "stream": False, "think": False,
+              "options": {"temperature": temperature, "num_predict": num_predict}},
+        timeout=timeout,
+    )
+    r.raise_for_status()
+    return r.json().get("response", "").strip()
+
+
+def _spreadsheet_hint(path):
+    """Short description of a spreadsheet (file name, sheets, first header-like cells) for the router prompt."""
+    import os
+    name = os.path.basename(path)
+    try:
+        if path.lower().endswith(".csv"):
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                return f"{name}: columns {f.readline().strip()[:300]}"
+        from openpyxl import load_workbook
+        wb = load_workbook(path, read_only=True, data_only=True)
+        parts = []
+        for ws in wb.worksheets[:3]:
+            cells = []
+            for row in ws.iter_rows(min_row=1, max_row=4, values_only=True):
+                cells += [str(c) for c in row if c not in (None, "")]
+            parts.append(f"sheet '{ws.title}': " + ", ".join(cells)[:300])
+        return f"{name}: " + " | ".join(parts)
+    except Exception:
+        return name
+
+
+def classify_intent(state):
+    """
+    Decide how to answer: 'data' (DuckDB), 'docs' (vector store) or 'chat' (direct answer).
+    Only offers a route if its source exists. Any failure falls back to 'chat', the cheapest and harmless route.
+    """
+    import glob, time
+    question = state["question"]
+    sheets = sorted(glob.glob("/project/uploads/*.xlsx") + glob.glob("/project/uploads/*.csv"))
+    docs = database.get_ingested_document_names()
+
+    if not sheets and not docs:
+        print("[Router] → No spreadsheets or documents loaded. Answering directly (chat).")
+        return "chat"
+
+    lines = []
+    if sheets:
+        lines.append("data = needs numbers, totals, trends, charts or comparisons from these loaded spreadsheets:\n  "
+                     + "\n  ".join(_spreadsheet_hint(p) for p in sheets))
+    if docs:
+        lines.append("docs = about the content of these uploaded documents: " + ", ".join(docs))
+    lines.append("chat = anything else: general knowledge, people, news, coding, advice, small talk, "
+                 "or questions about the assistant itself.")
+    prompt = ("You are a router. Pick exactly one route for the user's question.\n\n" + "\n".join(lines)
+              + "\n\nIf the question does not clearly refer to the spreadsheet contents or the uploaded documents, "
+                "choose chat.\nAnswer with one word only: "
+              + ", ".join(w for w, ok in (("data", sheets), ("docs", docs), ("chat", True)) if ok)
+              + f".\n\nQuestion: {question}\nRoute:")
+    t0 = time.time()
+    try:
+        ans = _ollama_generate(state["nim_router_ip"], state["nim_router_port"], state["nim_router_id"],
+                               prompt, num_predict=6).lower()
+    except Exception as e:
+        print(f"[Router] ⚠ Intent classifier failed ({e}). Falling back to chat.")
+        return "chat"
+    route = next((w for w in ("data", "docs", "chat") if w in ans), "chat")
+    if (route == "data" and not sheets) or (route == "docs" and not docs):
+        route = "chat"
+    print(f"[Router] → Intent: {route} (classifier answered '{ans[:20]}' in {time.time() - t0:.1f}s)")
+    return route
+
+
+def chat_answer(state):
+    """Answer directly from the model, with no retrieval, SQL, chart or report."""
+    question = state["question"]
+    print(f"[Chat] Answering directly using {_model_desc(state, 'generator')}...")
+    prompt = ("Answer the question directly and concisely. Do not mention documents, datasets or spreadsheets. "
+              "If you are not sure of a fact, say so instead of guessing.\n\nQuestion: " + question)
+    if state.get("generator_use_nim", False):
+        text = _ollama_generate(state["nim_generator_ip"], state["nim_generator_port"], state["nim_generator_id"],
+                                prompt, num_predict=1024, temperature=0.3)
+    else:
+        llm = ChatNVIDIA(model=state["generator_model_id"], temperature=0.3).bind(**_thinking_off_kwargs(state["generator_model_id"]))
+        text = (llm | StrOutputParser()).bind(max_tokens=1024).invoke(prompt)
+    print(f"[Chat] ✓ Answer generated ({len(text)} characters)")
+    return {"documents": [], "question": question, "generation": text + CHAT_CAVEAT}
+
+
 def route_question(state):
     """
     Route question to web search or RAG.
