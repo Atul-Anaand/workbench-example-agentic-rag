@@ -62,7 +62,32 @@ LOCAL_LLM_MODEL = "qwen3.5:9b"
 LOCAL_GRADER_MODEL = "qwen3.5:9b"
 
 # List of local Ollama models for the dropdown
-LOCAL_MODELS = ["qwen3.5:9b", "gemma4:12b", "llama3.2-vision:11b", "alpha-route", "nemotron-mini:4b"]
+_FALLBACK_LOCAL_MODELS = ["qwen3.5:9b", "gemma4:12b", "alpha-route:latest"]
+# Models hidden from the dropdown (duplicates of a tuned variant).
+# qwen4:35b-a3b has the same weights as qwen4-wb:latest, which adds tuned settings.
+HIDDEN_LOCAL_MODELS = {"qwen4:35b-a3b"}
+
+
+def _fetch_local_models():
+    """Ask Ollama which models are installed (embedding models excluded).
+    Falls back to a static list if Ollama is unreachable."""
+    try:
+        r = requests.get(f"http://{LOCAL_LLM_HOST}:{LOCAL_LLM_PORT}/api/tags", timeout=5)
+        r.raise_for_status()
+        names = [m["name"] for m in r.json().get("models", [])
+                 if "embed" not in m["name"].lower()
+                 and m["name"] not in HIDDEN_LOCAL_MODELS]
+        if names:
+            print(f"[Models] {len(names)} model(s) read from Ollama: {names}")
+            return sorted(names)
+    except Exception as e:
+        print(f"[Models] Could not read Ollama model list ({e}); using fallback list.")
+    return list(_FALLBACK_LOCAL_MODELS)
+
+
+LOCAL_MODELS = _fetch_local_models()
+if LOCAL_LLM_MODEL not in LOCAL_MODELS:
+    LOCAL_MODELS.insert(0, LOCAL_LLM_MODEL)
 
 
 # Model identifiers with prefix
@@ -1489,6 +1514,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 for p in doc_paths:
                     print(f"[Documents]   - {p}")
 
+                yield (gr.update(value={"text": "", "files": []}),
                        chat_history + [[text or "[Document uploaded]", "Ingesting document(s) into context..."]],
                        gr.update(show_label=False), gr.update(value=None))
 
