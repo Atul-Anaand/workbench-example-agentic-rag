@@ -221,4 +221,5 @@ def calculate(paths, question, generate):
                          "narrower question" % format(rows, ","))
     truncated = len(result) > MAX_RESULT_ROWS
     lines = [" | ".join(heads)] + [" | ".join(_cell(v) for v in r) for r in result[:MAX_RESULT_ROWS]]
-    return {"text": "\n".join(lines), "sql": " ".join(sql.split()), "rows": rows, "truncated": truncated}
+    return {"text": "\n".join(lines), "sql": " ".join(sql.split()), "rows": rows, "truncated": truncated,
+            "heads": heads, "cells": [[_cell(v) for v in r] for r in result[:MAX_RESULT_ROWS]]}

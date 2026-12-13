@@ -75,7 +75,7 @@ def _source(n, name, text):
     return '<source id="%d" name="%s">\n%s\n</source>' % (n, name, text)
 
 
-def gather(model, question, paths, choice, progress):
+def gather(model, question, paths, choice, progress, computed=None):
     """[(name, text)] for the files, and notes about anything not sent. Raises rather than send part of a file."""
     documents, large, notes = [], [], []
     if choice == "chat":
@@ -126,6 +126,8 @@ def gather(model, question, paths, choice, progress):
                 notes.append("The calculated result was longer than %d rows; only the first %d were used."
                              % (tables.MAX_RESULT_ROWS, tables.MAX_RESULT_ROWS))
             documents.append(("calculated from %s (computed by code)" % names, text))
+            if computed is not None and factors.wanted(question) and not result["truncated"]:
+                computed.append((result["heads"], result["cells"]))
             notes.append("Spreadsheet calculation: code ran this query over %s rows of %s. Check that it asks what you "
                          "meant: `%s`" % (format(result["rows"], ","), names, result["sql"].replace("`", "'")))
     return documents, notes
@@ -204,6 +206,33 @@ def untraced_warning(text):
             "calculation.** See the trust receipt at the end.\n\n" % found.group(1))
 
 
+MAX_TABLE_ROWS = 40
+
+
+def with_computed_table(text, computed):
+    """The long-document writer can leave out figures that code calculated (seen: two sites of three). Code puts the
+    whole result into the answer, above the trust receipt. A refused or fixed reply gets no table."""
+    at = text.rfind("**Trust receipt**")
+    if at < 0 or "I could not produce a verified answer" in text or "This is a fixed reply written by code" in text:
+        return text
+    blocks = []
+    for heads, rows in computed:
+        if not rows or len(rows) > MAX_TABLE_ROWS:
+            continue
+        line = lambda cells: "| %s |" % " | ".join(c.replace("\n", " ") or " " for c in cells)
+        blocks.append("\n".join([line([h.replace("_", " ") for h in heads]), line(["---"] * len(heads))]
+                                + [line(r) for r in rows]))
+    if not blocks:
+        return text
+    head = text[:at].rstrip()
+    if head.endswith("---"):
+        head, at = head[:-3].rstrip(), text.rfind("---", 0, at)
+    return ("%s\n\n### Calculated figures (added by code, not written by the AI)\n\n%s\n\n"
+            "If the text above leaves out or differs from a figure in this table, use the table. The query that produced "
+            "it is shown under \"Added by the Workbench\"; check that it asks what you meant.\n\n%s"
+            % (head, "\n\n".join(blocks), text[at:]))
+
+
 def answer(model, question, history=None, pictures=None, extra_notes=()):
     """The whole path for one question. Yields ('note', text) then ('answer', text). Raises GatewayError."""
     token()                                              # fail before doing minutes of work
@@ -211,11 +240,13 @@ def answer(model, question, history=None, pictures=None, extra_notes=()):
         paths = database.library()
         notes_live = []
         choice = route(model, question, paths)
-        documents, notes = gather(model, question, paths, choice, notes_live.append)
+        computed = []
+        documents, notes = gather(model, question, paths, choice, notes_live.append, computed)
         for note in notes_live:
             yield "note", note
         for kind, text in ask_gateway(model, build_messages(question, history, documents, pictures)):
             if kind == "answer":
+                text = with_computed_table(text, computed)
                 notes = notes + list(extra_notes)
                 if notes:
                     text += "\n\n**Added by the Workbench (by code):**\n" + "\n".join("- " + n for n in notes)
