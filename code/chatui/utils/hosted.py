@@ -1,9 +1,16 @@
 # -*- coding: utf-8 -*-
 """Hosted mode: NVIDIA API Endpoints, with optional Tavily web search. Chosen by the user; local is the default.
 
+Each role has its own model: the Router picks web search or the model alone, the Retrieval Grader drops web pages that
+do not bear on the question, the Generator writes, the Hallucination Grader compares the answer with the pages, and the
+Answer Grader asks whether the question was answered. A failed grade gets one more attempt. Grades are model opinions.
+
 What leaves this machine: the typed question, earlier hosted turns of this chat, and (if web search is ticked) the
 question to Tavily. Never files, the library, or local-mode turns, which may quote documents. Hosted answers are NOT
 checked by Business Copilot and are labelled as such."""
+import datetime
+import re
+
 import requests
 
 from chatui.utils import airgap
@@ -32,7 +39,8 @@ def _key(name):
 
 def _call(method, url, what, **kwargs):
     try:
-        r = requests.request(method, url, allow_redirects=False, **kwargs)
+        with airgap.hosted():
+            r = requests.request(method, url, allow_redirects=False, **kwargs)
     except requests.RequestException as exc:
         raise HostedError("%s could not be reached (%s). No answer was produced." % (what, type(exc).__name__))
     if r.status_code in (401, 403):
@@ -52,9 +60,8 @@ def _call(method, url, what, **kwargs):
 def models():
     """Chat model ids offered by NVIDIA, or [] if the list cannot be had."""
     try:
-        with airgap.hosted():
-            data = _call("GET", NVIDIA + "/models", "NVIDIA", timeout=15,
-                         headers={"Authorization": "Bearer " + _key("NVIDIA_API_KEY")})
+        data = _call("GET", NVIDIA + "/models", "NVIDIA", timeout=15,
+                     headers={"Authorization": "Bearer " + _key("NVIDIA_API_KEY")})
     except (HostedError, airgap.AirGapError):
         return []
     skip = ("embed", "rerank", "retriever", "parse", "guard", "safety", "reward", "clip", "tts", "asr", "ocr")
@@ -70,43 +77,131 @@ def _thinking_off(model):
     return {}
 
 
-def answer(model, question, history=None, web=False):
-    """The labelled hosted answer. Raises HostedError. The network opens only inside this call."""
-    nvidia_key = _key("NVIDIA_API_KEY")
-    tavily_key = _key("TAVILY_API_KEY") if web else None
-    messages = []
-    for turn in (history or []):
-        user, assistant = (list(turn) + [None, None])[:2]
-        if isinstance(user, str) and is_hosted_turn(assistant):
-            body = assistant.split("\n\n", 1)[-1]
-            messages += [{"role": "user", "content": user}, {"role": "assistant", "content": body}]
-    messages = messages[-2 * HISTORY_TURNS:]
-    content, sources = question, []
-    with airgap.hosted():
-        if web:
-            found = _call("POST", TAVILY, "Tavily web search", timeout=60,
-                          json={"api_key": tavily_key, "query": question[:400], "max_results": 3})
-            results = found.get("results") or []
-            if not results:
-                raise HostedError("The web search found nothing. Untick web search to ask the model alone.")
-            sources = [x.get("url", "") for x in results]
-            content = ("Web search results:\n\n%s\n\nAnswer the question using these results. Say so if they do not "
-                       "answer it.\n\nQuestion: %s" % ("\n\n".join("[%d] %s\n%s" % (n, x.get("url", ""), x.get("content", ""))
-                                                             for n, x in enumerate(results, 1)), question))
-        data = _call("POST", NVIDIA + "/chat/completions", "NVIDIA", timeout=(15, 600),
-                     headers={"Authorization": "Bearer " + nvidia_key},
-                     json=dict({"model": model, "temperature": 0.2, "max_tokens": 4096,
-                                "messages": messages + [{"role": "user", "content": content}]}, **_thinking_off(model)))
+def _chat(model, messages, max_tokens, temperature):
+    data = _call("POST", NVIDIA + "/chat/completions", "NVIDIA", timeout=(15, 600),
+                 headers={"Authorization": "Bearer " + _key("NVIDIA_API_KEY")},
+                 json=dict({"model": model, "temperature": temperature, "max_tokens": max_tokens, "messages": messages},
+                           **_thinking_off(model)))
     try:
         text = (data["choices"][0]["message"]["content"] or "").strip()
         cut = data["choices"][0].get("finish_reason") == "length"
     except (KeyError, IndexError, TypeError):
         text, cut = "", False
     if not text:
-        raise HostedError("NVIDIA returned an empty answer. No answer was produced; try another model.")
-    label = "%s (%s)%s. Your question left this machine.**" % (LABEL, model, " with Tavily web search" if web else "")
+        raise HostedError("NVIDIA returned an empty answer from %s. Pick another model for that role." % model)
+    return text, cut
+
+
+def _grade(model, prompt, key="score"):
+    """One word from a grader's JSON, or None if it could not be had. A grader never counts as passed by default."""
+    try:
+        text, _ = _chat(model, [{"role": "user", "content": prompt}], 300, 0)
+    except HostedError as exc:
+        print("[Grader] %s failed: %s" % (model, exc))
+        return None
+    found = re.findall(r'"%s"\s*:\s*"(\w+)"' % key, text)
+    return found[-1].lower() if found else None
+
+
+def _fill(template, **values):
+    """Plain replacement: page text and answers may contain braces."""
+    for name, value in values.items():
+        template = template.replace("{%s}" % name, value)
+    return template
+
+
+def _search(question):
+    found = _call("POST", TAVILY, "Tavily web search", timeout=60,
+                  json={"api_key": _key("TAVILY_API_KEY"), "query": question[:400], "max_results": 4})
+    return [(x.get("url", ""), x.get("content", "")) for x in found.get("results") or []]
+
+
+def _pages(results):
+    return "\n\n".join("[%d] %s\n%s" % (n, url, text) for n, (url, text) in enumerate(results, 1))
+
+
+def run(question, models, prompts, history=None, web=False):
+    """Yields ('note', text) as each role works, then ('answer', labelled text). Raises HostedError.
+    models and prompts are dicts keyed router, retrieval, generator, hallucination, answer."""
+    _key("NVIDIA_API_KEY")
+    if web:
+        _key("TAVILY_API_KEY")
+    past = []
+    for turn in (history or []):
+        user, assistant = (list(turn) + [None, None])[:2]
+        if isinstance(user, str) and is_hosted_turn(assistant):
+            body = assistant.split("\n\n", 1)[-1].split("\n\n---\n", 1)[0]
+            past += [{"role": "user", "content": user}, {"role": "assistant", "content": body}]
+    past = past[-2 * HISTORY_TURNS:]
+    trail, results = [], []
+
+    def note(role, text):
+        trail.append("%s (%s): %s" % (role, models[role.split()[0].lower()].split("/")[-1], text))
+        return "note", "%s: %s" % (role, text)
+
+    def look_up():
+        yield "note", "Searching the web"
+        found = _search(question)
+        if not found:
+            yield note("Router", "the web search found nothing")
+            return
+        yield "note", "Retrieval Grader is reading %d pages" % len(found)
+        grades = [_grade(models["retrieval"], _fill(prompts["retrieval"], document=text, question=question))
+                  for _, text in found]
+        kept = [r for r, g in zip(found, grades) if g == "yes"]
+        unread = grades.count(None)
+        if not kept:
+            kept = found[:1]
+            yield note("Retrieval Grader", "no page passed; the top one was kept")
+        else:
+            yield note("Retrieval Grader", "kept %d of %d pages%s" % (len(kept), len(found),
+                       ", %d could not be graded" % unread if unread else ""))
+        results.extend(kept)
+
+    if web:
+        yield "note", "Router is deciding"
+        choice = _grade(models["router"], _fill(prompts["router"], question=question[:2000]), "datasource")
+        if choice == "model":
+            yield note("Router", "no web search needed")
+        else:
+            yield note("Router", "web search" if choice == "web_search" else "gave no clear choice, so searched")
+            yield from look_up()
+
+    again = ""
+    for attempt in (1, 2):
+        content = question
+        if results:
+            content = "Today's date is %s.\n\n%s" % (datetime.date.today().isoformat(),
+                                                      _fill(prompts["generator"], context=_pages(results), question=question))
+        yield "note", "Generator is writing%s" % (" again" if attempt == 2 else "")
+        text, cut = _chat(models["generator"], past + [{"role": "user", "content": content + again}], 4096, 0.2)
+        grounded = None
+        if results:
+            yield "note", "Hallucination Grader is comparing the answer with the pages"
+            grounded = _grade(models["hallucination"], _fill(prompts["hallucination"], documents=_pages(results), generation=text))
+        yield "note", "Answer Grader is checking the question was answered"
+        useful = _grade(models["answer"], _fill(prompts["answer"], question=question, generation=text))
+        if attempt == 2 or (grounded != "no" and useful != "no"):
+            break
+        yield note("Answer Grader" if useful == "no" else "Hallucination Grader", "failed the first attempt; trying once more")
+        again = ("\n\nAn earlier attempt %s. Correct that." %
+                 ("did not answer the question" if useful == "no" else "contradicted the web pages"))
+        if useful == "no" and web and not results:
+            yield from look_up()
+
+    words = {"yes": "passed", "no": "FAILED", None: "could not run"}
+    if results:
+        note("Hallucination Grader", words.get(grounded, "gave no clear verdict"))
+    else:
+        trail.append("Hallucination Grader: nothing to compare with (no web pages)")
+    note("Answer Grader", words.get(useful, "gave no clear verdict"))
+
+    label = "%s (%s)%s. Your question left this machine.**" % (LABEL, models["generator"], " with Tavily web search" if results else "")
+    if grounded == "no" or useful == "no":
+        text = "⚠ **A grader still rejected this answer after a second attempt. Do not rely on it.**\n\n" + text
     if cut:
         text += "\n\n_The answer was cut off at the length limit._"
-    if sources:
-        text += "\n\n**Web pages given to the model:**\n" + "\n".join("- " + u for u in sources)
-    return label + "\n\n" + text
+    footer = "**What each role did (model opinions, not Business Copilot checks):**\n" + "\n".join("- " + t for t in trail)
+    if results:
+        footer += "\n\n**Web pages used:**\n" + "\n".join("- " + url for url, _ in results)
+    yield "answer", label + "\n\n" + text + "\n\n---\n" + footer

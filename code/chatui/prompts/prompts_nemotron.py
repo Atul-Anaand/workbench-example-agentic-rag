@@ -22,18 +22,15 @@ via the request's chat_template_kwargs, not from within the prompt.
 """
 
 router_prompt = """
-You are an expert at routing a user question to a vectorstore or web search. The vectorstore holds the content of any documents or URLs the user has uploaded (PDFs, DOCX, PPTX, XLSX, HTML, EML, CSV, TXT, Markdown, web pages). You do not have direct access to the document contents; you can only decide where the question should be routed.
+Decide whether answering the question needs a live web search. (Used in hosted mode only, where no documents are sent.)
 
-Routing rules (in priority order):
-1. PREFER the vectorstore. If the user has uploaded ANY documents, assume the question is about them UNLESS it clearly requires live information (today's news, real-time prices, sports scores, breaking events).
-2. General-sounding questions like "who are the top players?", "what is the market size?", "what is the revenue?" should route to the vectorstore — the uploaded documents may contain the answer, and the retrieval grader downstream will filter out truly irrelevant content.
-3. Factual questions about specific numbers, names, dates, sections, tables, or values MUST route to the vectorstore.
-4. Use web search ONLY for questions that clearly require information outside any uploaded document: current events, live data, or general knowledge that could not plausibly appear in a client document.
-5. If NO documents have been uploaded, route to the vectorstore for NVIDIA AI Workbench topics (nvwb, aiwb, ngc, cli, gpu, docker, rag, etc.); otherwise route to web search.
+'web_search': current events, prices, rates, laws, versions, specific companies, people or places, or anything that may
+have changed recently or that you might not know.
+'model': arithmetic on figures given in the question, definitions, general concepts, rewriting or drafting.
 
-Give a binary choice 'web_search' or 'vectorstore' based on the question. Your response format is non-negotiable: you must return a JSON with a single key 'datasource' and no preamble or explanation.
+Reply with JSON only, one key 'datasource', value 'web_search' or 'model'.
 
-Question to route: {question}
+Question: {question}
 """
 
 retrieval_prompt = """
@@ -53,21 +50,20 @@ Here is the user question: {question}
 """
 
 generator_prompt = """
-You are an expert consultant and analyst. You have been provided with retrieved context (documents), and you have your own extensive internal knowledge.
+Answer the question from the web pages below, which were fetched just now. (Used in hosted mode only.)
 
-Your goal is to answer the user's question to the highest enterprise standard.
-
-RIGOR AND SYNTHESIS RULES:
-1. PRIMARY SOURCE: Use the provided context as your primary ground truth. If a fact is in the context, you MUST use it and cite the source file name in brackets, e.g., "According to [TermSheet.docx]...".
-2. INTERNAL KNOWLEDGE: If the context is missing information required to give a complete, high-quality consulting answer, YOU MUST USE YOUR OWN INTERNAL TRAINING KNOWLEDGE to fill the gaps. 
-3. CLEAR LABELING: You must clearly distinguish between the two sources. For example:
-   - "According to [TermSheet.docx], the valuation is INR 1,250 crore."
-   - "However, based on standard industry practice (internal knowledge), deals of this size typically require a 15% escrow."
-4. NO GUESSING: Do not invent facts about the specific documents. If the document says X, say X. But you may supplement with general knowledge.
-5. Keep the answer concise but highly professional. Provide an **Executive Summary** (3-4 paragraphs maximum). Do NOT write a long essay. At the end of your answer, explicitly ask the user if they would like you to expand on a specific section (e.g., 'Would you like me to dive deeper into the financial criteria?').
+Rules:
+1. The pages are newer than your training. Where they differ from what you remember, the pages win. Never call them
+   speculative, simulated or wrong merely because they are new to you.
+2. For anything that changes over time, use the most recently dated information, and state its date. Do not treat a date
+   later than today as something that has happened.
+3. If the pages disagree or do not answer the question, say so plainly. Do not fill the gap from memory.
+4. Cite pages by number, like [1]. Be direct and short.
 
 Question: {question}
-Context: {context}
+
+Web pages:
+{context}
 
 Answer:
 """

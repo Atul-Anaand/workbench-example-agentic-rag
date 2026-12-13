@@ -83,19 +83,14 @@ if LOCAL_LLM_MODEL not in LOCAL_MODELS:
 
 
 # Model identifiers with prefix
-NANO = "nvidia/nemotron-3-nano-30b-a3b"
-SUPER = "nvidia/llama-3.1-nemotron-70b-instruct"
-GENERATOR_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+# Hosted role models, chosen by test on 2026-12-13. NVIDIA retires models; a 410 error means pick another.
+NANO = "nvidia/nemotron-3.5-lightning-30b-a3b"      # router, retrieval grader: fast
+SUPER = "nvidia/nemotron-3.5-super-vl-120b-a12b"    # both answer graders: not the model that wrote
 ULTRA = "nvidia/nemotron-3-ultra-550b-a55b"
+GENERATOR_MODEL = ULTRA
 
 # check if the internal API is set
 INTERNAL_API = os.getenv('INTERNAL_API', 'no')
-
-# Modify model identifiers (to use the internal endpoints if that variable is set).
-if INTERNAL_API == 'yes':
-    NANO = 'nvdev/nvidia/nemotron-3-nano-30b-a3b'
-    SUPER = 'nvdev/nvidia/nemotron-3-super-120b-a12b'
-    ULTRA = 'nvdev/nvidia/nemotron-3-ultra-550b-a55b'
 
 # URLs for default example docs for the RAG.
 doc_links = (
@@ -222,8 +217,7 @@ sys.stdout = logger.Logger("/project/code/output.log")
 # V1.6: Fetch available chat models from NGC API at runtime
 def fetch_ngc_models() -> list:
     """Starting names for the hosted dropdowns; the live list is fetched only when the user picks hosted mode."""
-    return list(dict.fromkeys([NANO, SUPER, ULTRA, GENERATOR_MODEL, "nvidia/nemotron-3-super-120b-a12b",
-                               "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning-30b-a3b"]))
+    return [NANO, SUPER, ULTRA]
 
 # V1.7: Detect reasoning models that break JSON parsers
 REASONING_KEYWORDS = ["reasoning", "omni", "deepseek-r1", "-think"]
@@ -316,7 +310,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                             elem_classes=["mode-banner"],
                         )
                         web_search_box = gr.Checkbox(value=False, visible=False, interactive=True,
-                                                     label="Search the web (Tavily): your question is sent to Tavily")
+                                                     label="Allow web search (Tavily): the Router decides; your question is then sent to Tavily")
 
                 # Message box for user input
                 with gr.Row(equal_height=True):
@@ -445,8 +439,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                 with gr.Tabs(selected=(1 if LOCAL_LLM_ENABLED else 0)) as router_tabs:
                                     with gr.TabItem("API Endpoints", id=0) as router_api:
                                         router_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
-                                        model_router = gr.Dropdown(model_list_non_reasoning, 
-                                                                value=SUPER,
+                                        model_router = gr.Dropdown(model_list_non_reasoning, allow_custom_value=True, 
+                                                                value=NANO,
                                                                 label="Select a Model",
                                                                 elem_id="rag-inputs", 
                                                                 interactive=True)
@@ -516,8 +510,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                     retrieval_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
 
                                     with gr.TabItem("API Endpoints", id=0) as retrieval_api:
-                                        model_retrieval = gr.Dropdown(model_list_non_reasoning, 
-                                                                            value=SUPER,
+                                        model_retrieval = gr.Dropdown(model_list_non_reasoning, allow_custom_value=True, 
+                                                                            value=NANO,
                                                                             label="Select a Model",
                                                                             elem_id="rag-inputs", 
                                                                             interactive=True)
@@ -654,7 +648,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                 with gr.Tabs(selected=(1 if LOCAL_LLM_ENABLED else 0)) as hallucination_tabs:
                                     hallucination_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
                                     with gr.TabItem("API Endpoints", id=0) as hallucination_api:
-                                        model_hallucination = gr.Dropdown(model_list_non_reasoning, 
+                                        model_hallucination = gr.Dropdown(model_list_non_reasoning, allow_custom_value=True, 
                                                                                 value=SUPER,
                                                                                 label="Select a Model",
                                                                                 elem_id="rag-inputs", 
@@ -723,7 +717,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                 with gr.Tabs(selected=(1 if LOCAL_LLM_ENABLED else 0)) as answer_tabs:
                                     answer_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
                                     with gr.TabItem("API Endpoints", id=0) as answer_api:
-                                        model_answer = gr.Dropdown(model_list_non_reasoning, 
+                                        model_answer = gr.Dropdown(model_list_non_reasoning, allow_custom_value=True, 
                                                                         value=SUPER,
                                                                         elem_id="rag-inputs",
                                                                         label="Select a Model",
@@ -1532,21 +1526,20 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         # V1.7: Mode selector change handler
         def _switch_mode(selected_mode: str):
             is_remote = "Remote" in selected_mode
-            remote_model = "nvidia/nemotron-3.5-lightning-30b-a3b"
             local_router = LOCAL_LLM_MODEL
             local_generator = LOCAL_LLM_MODEL
             live = hosted.models() if is_remote else []
-            chosen = remote_model if not live or remote_model in live else next(
-                (m for m in live if "nemotron" in m), live[0])
-            listed = gr.update(choices=live or model_list, value=chosen)
+            def pick(wanted):
+                value = wanted if not live or wanted in live else next((m for m in live if "nemotron" in m), live[0])
+                return gr.update(choices=live or model_list, value=value)
             if is_remote:
                 return (
                     False, False, False, False, False,
-                    gr.update(value=remote_model),
-                    gr.update(value=remote_model),
-                    listed,
-                    gr.update(value=remote_model),
-                    gr.update(value=remote_model),
+                    pick(NANO),
+                    pick(NANO),
+                    pick(GENERATOR_MODEL),
+                    pick(SUPER),
+                    pick(SUPER),
                     gr.update(value=local_router),
                     gr.update(value=local_router),
                     gr.update(value=local_generator),
@@ -1559,16 +1552,16 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                     gr.update(selected=0),
                     gr.update(value="🌐 **Current Mode: Remote (NVIDIA). What you type leaves this machine and answers "
                                     "are NOT checked. Files and your library are never sent.**"),
-                    gr.update(visible=True),
+                    gr.update(visible=True, value=True),
                 )
             else:
                 return (
                     True, True, True, True, True,
-                    gr.update(value=remote_model),
-                    gr.update(value=remote_model),
-                    listed,
-                    gr.update(value=remote_model),
-                    gr.update(value=remote_model),
+                    pick(NANO),
+                    pick(NANO),
+                    pick(GENERATOR_MODEL),
+                    pick(SUPER),
+                    pick(SUPER),
                     gr.update(value=local_router),
                     gr.update(value=local_router),
                     gr.update(value=local_generator),
@@ -1665,7 +1658,17 @@ def _stream_predict(
             yield show("⏳ Asking NVIDIA's hosted service...")
             if pictures or extra_notes:
                 raise hosted.HostedError("Hosted mode takes typed text only. Nothing was sent.")
-            yield show(governed.safe_markdown(hosted.answer(model_generator, question, chat_history, bool(web_search))))
+            roles = {"router": model_router, "retrieval": model_retrieval, "generator": model_generator,
+                     "hallucination": model_hallucination, "answer": model_answer}
+            texts = {"router": prompt_router, "retrieval": prompt_retrieval, "generator": prompt_generator,
+                     "hallucination": prompt_hallucination, "answer": prompt_answer}
+            stages = []
+            for kind, text in hosted.run(question, roles, texts, chat_history, bool(web_search)):
+                if kind == "note":
+                    stages.append(text)
+                    yield show("⏳ " + text, gr.update(value={"stages": stages}))
+                else:
+                    yield show(governed.safe_markdown(text))
         except hosted.HostedError as e:
             print(f"[Query] ✗ {e}")
             yield show("⚠ " + str(e))
