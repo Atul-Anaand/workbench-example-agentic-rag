@@ -1612,7 +1612,7 @@ def _step(started, text):
     question, the answer or file contents."""
     now = time.time()
     print("[Step] %s UTC +%4.0fs  %s" % (time.strftime("%H:%M:%S", time.gmtime(now)), now - started,
-                                       " ".join(str(text).split())[:90]))
+                                       " ".join(str(text).split())[:240]))
 
 
 def _stream_predict(
