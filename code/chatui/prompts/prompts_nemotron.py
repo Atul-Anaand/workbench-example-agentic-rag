@@ -58,7 +58,10 @@ Rules:
 2. For anything that changes over time, use the most recently dated information, and state its date. Do not treat a date
    later than today as something that has happened.
 3. If the pages disagree or do not answer the question, say so plainly. Do not fill the gap from memory.
-4. Cite pages by number, like [1]. Be direct and short.
+4. For rates, laws and rules, a page marked "official source" outranks other pages of the same or an earlier date.
+5. Do not call a figure "current" or "latest" unless a page dated within the last two months of today says so.
+   Otherwise write: "the newest dated page found is from <date>; there may be later changes".
+6. Cite pages by number, like [1]. Be direct and short.
 
 Question: {question}
 

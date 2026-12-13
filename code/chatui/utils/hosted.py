@@ -10,6 +10,7 @@ question to Tavily. Never files, the library, or local-mode turns, which may quo
 checked by Business Copilot and are labelled as such."""
 import datetime
 import re
+from urllib.parse import urlparse
 
 import requests
 
@@ -19,6 +20,7 @@ NVIDIA = "https://integrate.api.nvidia.com/v1"
 TAVILY = "https://api.tavily.com/search"
 LABEL = "🌐 **NOT CHECKED. Answered by NVIDIA's hosted service"      # also how hosted turns are recognised
 HISTORY_TURNS = 6
+OFFICIAL = ["rbi.org.in", "gov.in", "nic.in"]      # searched first: rates and rules change, third-party pages lag
 
 
 class HostedError(Exception):
@@ -110,14 +112,43 @@ def _fill(template, **values):
     return template
 
 
-def _search(question):
+def is_official(url):
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in OFFICIAL)
+
+
+def _tavily(question, **extra):
     found = _call("POST", TAVILY, "Tavily web search", timeout=60,
-                  json={"api_key": _key("TAVILY_API_KEY"), "query": question[:400], "max_results": 4})
+                  json=dict({"api_key": _key("TAVILY_API_KEY"), "query": question}, **extra))
     return [(x.get("url", ""), x.get("content", "")) for x in found.get("results") or []]
 
 
+def dated(question, today=None):
+    """The search words. Without a year the search tends to return old pages, so today's month is added."""
+    if re.search(r"\b(19|20)\d\d\b", question):
+        return question[:400]
+    return "%s %s" % (question[:380], (today or datetime.date.today()).strftime("%B %Y"))
+
+
+def _search(question):
+    """Official sites first, then the open web; no page twice."""
+    question = dated(question)
+    try:
+        first = [r for r in _tavily(question, max_results=3, include_domains=OFFICIAL) if is_official(r[0])]
+    except HostedError as exc:
+        print("[Search] official-site search failed: %s" % exc)
+        first = []
+    found, seen = [], set()
+    for url, text in first + _tavily(question, max_results=4):
+        if url.split("#")[0] not in seen:
+            seen.add(url.split("#")[0])
+            found.append((url, text))
+    return found
+
+
 def _pages(results):
-    return "\n\n".join("[%d] %s\n%s" % (n, url, text) for n, (url, text) in enumerate(results, 1))
+    return "\n\n".join("[%d] %s%s\n%s" % (n, url, " (official source)" if is_official(url) else "", text)
+                       for n, (url, text) in enumerate(results, 1))
 
 
 def run(question, models, prompts, history=None, web=False):
@@ -148,14 +179,14 @@ def run(question, models, prompts, history=None, web=False):
         yield "note", "Retrieval Grader is reading %d pages" % len(found)
         grades = [_grade(models["retrieval"], _fill(prompts["retrieval"], document=text, question=question))
                   for _, text in found]
-        kept = [r for r, g in zip(found, grades) if g == "yes"]
-        unread = grades.count(None)
+        kept = [r for r, g in zip(found, grades) if g != "no"]       # only a clear "no" drops a page
+        unread = sum(1 for g in grades if g not in ("yes", "no"))
         if not kept:
             kept = found[:1]
             yield note("Retrieval Grader", "no page passed; the top one was kept")
         else:
             yield note("Retrieval Grader", "kept %d of %d pages%s" % (len(kept), len(found),
-                       ", %d could not be graded" % unread if unread else ""))
+                       ", %d of them not graded" % unread if unread else ""))
         results.extend(kept)
 
     if web:
@@ -203,5 +234,8 @@ def run(question, models, prompts, history=None, web=False):
         text += "\n\n_The answer was cut off at the length limit._"
     footer = "**What each role did (model opinions, not Business Copilot checks):**\n" + "\n".join("- " + t for t in trail)
     if results:
-        footer += "\n\n**Web pages used:**\n" + "\n".join("- " + url for url, _ in results)
+        footer += "\n\n**Web pages used:**\n" + "\n".join("- " + url + (" (official)" if is_official(url) else "")
+                                                             for url, _ in results)
+        if not any(is_official(url) for url, _ in results):
+            footer += "\n\nNo official page was found: check rates and rules at their official source."
     yield "answer", label + "\n\n" + text + "\n\n---\n" + footer
