@@ -12,7 +12,7 @@ import threading
 
 import requests
 
-from chatui.utils import database, hosted, readers, tables
+from chatui.utils import database, factors, hosted, readers, tables
 
 GATEWAY = os.environ.get("BC_GATEWAY_URL", "http://host.docker.internal:8090").rstrip("/")
 OLLAMA = "http://%s:%s" % (os.environ.get("LOCAL_LLM_HOST", "host.docker.internal"), os.environ.get("LOCAL_LLM_PORT", "11434"))
@@ -96,9 +96,18 @@ def gather(model, question, paths, choice, progress):
             documents.append((name, text))
     if large:
         names = ", ".join(os.path.basename(p) for p in large)
+        ask = question
+        if documents and factors.wanted(question):
+            progress("Looking for sizing factors in the documents")
+            try:
+                found = factors.find(documents, lambda p: local_generate(model, p, 800))
+                ask, clashes = factors.for_query(question, found)
+                notes += factors.notes(found, clashes)
+            except Exception as exc:
+                print("[Factors] could not be read from the documents (%s)" % exc)
         progress("Calculating from %s" % names)
         try:
-            result = tables.calculate(large, question, lambda p: local_generate(model, p, 1500))
+            result = tables.calculate(large, ask, lambda p: local_generate(model, p, 1500))
         except Exception as exc:
             if choice == "data":
                 raise GatewayError("The figures could not be calculated from %s (%s). No answer was produced."
@@ -182,6 +191,15 @@ def safe_markdown(text):
                   "&lt;", text)
 
 
+def untraced_warning(text):
+    """The receipt counts numbers it could not trace. That must be seen before the answer, not after it."""
+    found = re.search(r"- Numbers: \d+ checked.*?(\d+) not traceable", text)
+    if not found or not int(found.group(1)):
+        return ""
+    return ("\u26a0 **Do not send this as it stands: %s number(s) in it could not be traced to your files or to a "
+            "calculation.** See the trust receipt at the end.\n\n" % found.group(1))
+
+
 def answer(model, question, history=None, pictures=None, extra_notes=()):
     """The whole path for one question. Yields ('note', text) then ('answer', text). Raises GatewayError."""
     token()                                              # fail before doing minutes of work
@@ -197,5 +215,5 @@ def answer(model, question, history=None, pictures=None, extra_notes=()):
                 notes = notes + list(extra_notes)
                 if notes:
                     text += "\n\n**Added by the Workbench (by code):**\n" + "\n".join("- " + n for n in notes)
-                text = safe_markdown(text)
+                text = safe_markdown(untraced_warning(text) + text)
             yield kind, text

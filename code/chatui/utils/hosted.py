@@ -151,9 +151,19 @@ def _pages(results):
                        for n, (url, text) in enumerate(results, 1))
 
 
-def run(question, models, prompts, history=None, web=False):
+MAX_FILE_CHARS = 120000
+
+
+def run(question, models, prompts, history=None, web=False, files=()):
     """Yields ('note', text) as each role works, then ('answer', labelled text). Raises HostedError.
     models and prompts are dicts keyed router, retrieval, generator, hallucination, answer."""
+    files = list(files or [])
+    files_block = "\n\n".join('<file name="%s">\n%s\n</file>' % (n.replace('"', "'"), t) for n, t in files)
+    if len(files_block) > MAX_FILE_CHARS:
+        raise HostedError("The files hold %s characters, more than hosted mode takes (%s). Nothing was sent; use Local "
+                          "mode." % (format(len(files_block), ","), format(MAX_FILE_CHARS, ",")))
+    if files:
+        web = False                                  # file contents must never reach a search engine
     _key("NVIDIA_API_KEY")
     if web:
         _key("TAVILY_API_KEY")
@@ -201,15 +211,19 @@ def run(question, models, prompts, history=None, web=False):
     again = ""
     for attempt in (1, 2):
         content = question
+        if files_block:
+            content = ("Answer from the attached files. If they do not say, state that.\n\n%s\n\nQuestion: %s"
+                       % (files_block, question))
         if results:
             content = "Today's date is %s.\n\n%s" % (datetime.date.today().isoformat(),
                                                       _fill(prompts["generator"], context=_pages(results), question=question))
         yield "note", "Generator is writing%s" % (" again" if attempt == 2 else "")
         text, cut = _chat(models["generator"], past + [{"role": "user", "content": content + again}], 4096, 0.2)
         grounded = None
-        if results:
-            yield "note", "Hallucination Grader is comparing the answer with the pages"
-            grounded = _grade(models["hallucination"], _fill(prompts["hallucination"], documents=_pages(results), generation=text))
+        if results or files_block:
+            yield "note", "Hallucination Grader is comparing the answer with the %s" % ("pages" if results else "files")
+            grounded = _grade(models["hallucination"], _fill(prompts["hallucination"],
+                                                             documents=_pages(results) if results else files_block, generation=text))
         yield "note", "Answer Grader is checking the question was answered"
         useful = _grade(models["answer"], _fill(prompts["answer"], question=question, generation=text))
         if attempt == 2 or (grounded != "no" and useful != "no"):
@@ -221,18 +235,21 @@ def run(question, models, prompts, history=None, web=False):
             yield from look_up()
 
     words = {"yes": "passed", "no": "FAILED", None: "could not run"}
-    if results:
+    if results or files_block:
         note("Hallucination Grader", words.get(grounded, "gave no clear verdict"))
     else:
         trail.append("Hallucination Grader: nothing to compare with (no web pages)")
     note("Answer Grader", words.get(useful, "gave no clear verdict"))
 
-    label = "%s (%s)%s. Your question left this machine.**" % (LABEL, models["generator"], " with Tavily web search" if results else "")
+    label = "%s (%s)%s. Your question%s left this machine.**" % (LABEL, models["generator"], " with Tavily web search" if results else "",
+                                                             " and %d file(s)" % len(files) if files else "")
     if grounded == "no" or useful == "no":
         text = "⚠ **A grader still rejected this answer after a second attempt. Do not rely on it.**\n\n" + text
     if cut:
         text += "\n\n_The answer was cut off at the length limit._"
     footer = "**What each role did (model opinions, not Business Copilot checks):**\n" + "\n".join("- " + t for t in trail)
+    if files:
+        footer += "\n\n**Files whose text was sent to NVIDIA:** " + ", ".join(n for n, _ in files)
     if results:
         footer += "\n\n**Web pages used:**\n" + "\n".join("- " + url + (" (official)" if is_official(url) else "")
                                                              for url, _ in results)

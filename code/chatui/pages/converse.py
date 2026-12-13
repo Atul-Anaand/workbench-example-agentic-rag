@@ -312,6 +312,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         )
                         web_search_box = gr.Checkbox(value=False, visible=False, interactive=True,
                                                      label="Allow web search (Tavily): the Router decides; your question is then sent to Tavily")
+                        send_files_box = gr.Checkbox(value=False, visible=False, interactive=True,
+                                                     label="Send the file(s) attached to THIS message to NVIDIA. They leave this machine and are not checked. Never tick this for customer files")
 
                 # Message box for user input
                 with gr.Row(equal_height=True):
@@ -1266,6 +1268,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         
 # Attachments: documents join the library, pictures and audio go with this question. Nothing is dropped silently.
         def _multimodal_router(multimodal_value, *rag_args):
+            send_files, rag_args = rag_args[-1], rag_args[:-1]
             if isinstance(multimodal_value, dict):
                 text = (multimodal_value.get("text") or "").strip()
                 files = multimodal_value.get("files") or []
@@ -1278,9 +1281,10 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 return (gr.update(value={"text": "", "files": []}), chat_history + [[label, reply]],
                         gr.update(), gr.update(value=None))
 
-            if files and len(rag_args) >= 3 and "Remote" in (rag_args[-3] or ""):
-                yield show("⚠ **Files, pictures and audio are never sent to the hosted service.** Nothing was sent. "
-                           "Switch Mode to Local to use them.")
+            remote = len(rag_args) >= 3 and "Remote" in (rag_args[-3] or "")
+            if files and remote and not send_files:
+                yield show("⚠ **Files are not sent to the hosted service unless you tick the box for this message.** "
+                           "Nothing was sent. Tick it, or switch Mode to Local.")
                 return
 
             audio_exts = (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".aac", ".opus")
@@ -1307,6 +1311,17 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                     problems.append(f"{os.path.basename(path)}: unsupported file type")
 
             added_notes = []
+            sending = []                               # (name, text) of files the user chose to send to NVIDIA
+            if files and remote:
+                if pictures:
+                    yield show("⚠ Pictures cannot be sent to the hosted service. Nothing was sent.")
+                    return
+                for path in documents:                 # read here; not added to the local library
+                    try:
+                        sending.append((os.path.basename(path), readers.read_text(path)))
+                    except Exception as exc:
+                        problems.append(f"{os.path.basename(path)}: {str(exc)[:200]}")
+                documents = []
             if documents:
                 yield show("Reading your file(s)...")
                 database.upload_files(documents)
@@ -1325,6 +1340,9 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 if transcript.startswith("[Audio transcription failed"):
                     yield show("⚠ " + transcript + " No answer was produced.")
                     return
+                if remote:
+                    sending.append(("audio transcript", transcript))
+                    transcript = ""
                 text = f"{text or 'Summarise this audio.'}\n\nAudio transcript (machine-made):\n{transcript}"
                 added_notes.append("Your audio was turned into text by a speech model, which can mishear names and figures. "
                                    "Figures from it count as your input in the receipt, so check this transcript: \"%s\"" % transcript)
@@ -1333,7 +1351,13 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
             if not text:
                 text = ("Describe this image in detail." if pictures
                         else "Summarise the attached documents." if documents else "")
-            yield from _my_build_stream(text, *rag_args, pictures=pictures, extra_notes=added_notes)
+            if remote:
+                prompts_text = "\n".join(prompts)
+                if prompts_text:
+                    sending.append(("instructions (.md)", prompts_text))
+                text = text.split("\n\nAudio transcript")[0].split("\n\n=== STRICT INSTRUCTIONS ===")[0] or "Summarise the attached files."
+                added_notes = []
+            yield from _my_build_stream(text, *rag_args, pictures=pictures, extra_notes=added_notes, hosted_files=sending)
 
 
         _my_build_stream = functools.partial(_stream_predict, client)
@@ -1523,9 +1547,12 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                nim_answer_id,
                                mode_selector,
                                web_search_box,
-                               chatbot], [msg, chatbot, actions, download_file]
+                               chatbot,
+                               send_files_box], [msg, chatbot, actions, download_file]
         )
         sent.then(_refresh_attached, None, attached_files)
+        sent.then(lambda: gr.update(value=False), None, send_files_box)      # consent is for one message only
+        mode_selector.change(lambda m: gr.update(visible="Remote" in m, value=False), [mode_selector], [send_files_box])
 
         # V1.7: Mode selector change handler
         def _switch_mode(selected_mode: str):
@@ -1653,6 +1680,7 @@ def _stream_predict(
     chat_history: List[Tuple[str, str]],
     pictures=None,
     extra_notes=(),
+    hosted_files=(),
 ) -> Any:
 
     """One question. The answer comes only from the Business Copilot gateway; any failure shows an error."""
@@ -1677,7 +1705,9 @@ def _stream_predict(
                      "hallucination": prompt_hallucination, "answer": prompt_answer}
             stages = []
             _step(started, "Hosted models: " + ", ".join("%s=%s" % (r, m.split("/")[-1]) for r, m in roles.items()))
-            for kind, text in hosted.run(question, roles, texts, chat_history, bool(web_search)):
+            if hosted_files:
+                _step(started, "Sending %d file(s), %d characters, to NVIDIA" % (len(hosted_files), sum(len(t) for _, t in hosted_files)))
+            for kind, text in hosted.run(question, roles, texts, chat_history, bool(web_search), hosted_files):
                 if kind == "note":
                     stages.append(text)
                     _step(started, text)
