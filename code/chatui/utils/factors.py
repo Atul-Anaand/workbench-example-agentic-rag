@@ -101,6 +101,42 @@ def for_query(question, found):
             + "\n- ".join(clear)), clashes
 
 
+_PER_PALLET = re.compile(r"(?i)(\d{1,4})\s*(?:cases?|cs|cartons?)\s*(?:per|/|a|on a|in a)\s*(?:one\s+)?pallet")
+
+_PALLET_HOLDS = re.compile(r"(?i)\b(?:cases?|cartons?)\s*(?:per|/)\s*pallet\s*(?:=|:|of|is)\s*(\d{1,4})")
+
+
+def other_values(documents, found):
+    """Cases-per-pallet figures written in the documents that are not among the factors used. Plain text search, so
+    that a second value the model did not list is still put in front of the reader."""
+    used = {n for f, n, _, _ in found if "pallet" in f.lower()}
+    extra = []
+    for name, text in documents:
+        for m in list(_PER_PALLET.finditer(text)) + list(_PALLET_HOLDS.finditer(text)):
+            if used and m.group(1) not in used:
+                extra.append((m.group(1), name))
+    return ["%s also mentions %s cases per pallet, which was not used" % (name, n) for n, name in dict.fromkeys(extra)]
+
+
+def period_line(question, spans, found):
+    """When a days-of-cover sizing names no year anywhere, the latest full April-March year the data covers.
+    spans: [(first date, last date)] of the demand tables. Returns (line for the query, note) or (None, None)."""
+    if re.search(r"\b20\d\d\b", question) or not any("cover" in f.lower() or "days" in f.lower() for f, _, _, _ in found):
+        return None, None
+    best = None
+    for first, last in spans:
+        for year in range(last.year, first.year - 1, -1):          # financial year starting 1 April of `year`
+            if (first.year, first.month) <= (year, 4) and (last.year, last.month) >= (year + 1, 3):
+                best = max(best or year, year)
+                break
+    if best is None:
+        return None, None
+    days = 366 if (best + 1) % 4 == 0 else 365
+    return ("Period to use: 1 April %d to 31 March %d, which is %d days." % (best, best + 1, days),
+            "CHECK THIS. No period was stated, so the latest full financial year in the data was used: April %d to March %d."
+            % (best, best + 1))
+
+
 def notes(found, clashes):
     out = ["Sizing factor taken from %s: %s = %s. Its words: \"%s\"" % (src, f, n, q) for f, n, q, src in found]
     out += ["CHECK THIS. %s." % c for c in clashes]

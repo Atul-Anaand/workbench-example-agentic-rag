@@ -102,7 +102,11 @@ def gather(model, question, paths, choice, progress):
             try:
                 found = factors.find(documents, lambda p: local_generate(model, p, 800))
                 ask, clashes = factors.for_query(question, found)
-                notes += factors.notes(found, clashes)
+                notes += factors.notes(found, clashes + factors.other_values(documents, found))
+                line, warning = factors.period_line(question, tables.demand_spans(large), found)
+                if line:
+                    ask += "\n" + line
+                    notes.append(warning)
             except Exception as exc:
                 print("[Factors] could not be read from the documents (%s)" % exc)
         progress("Calculating from %s" % names)

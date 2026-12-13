@@ -72,6 +72,19 @@ def _holds(con, table, desc):
     return out[:12]
 
 
+def demand_spans(paths):
+    """[(first date, last date)] for each date column of the sales, dispatch or outward tables."""
+    spans = []
+    for path in paths:
+        for sheet, df in _sheets(path):
+            if not _DEMAND.search(sheet + " " + os.path.basename(path)) or _RECEIPTS.search(sheet):
+                continue
+            for col in df.columns:
+                if pd.api.types.is_datetime64_any_dtype(df[col]) and df[col].notna().any():
+                    spans.append((df[col].min(), df[col].max()))
+    return spans
+
+
 def load(paths, question=""):
     """A locked in-memory database and its description."""
     import duckdb
