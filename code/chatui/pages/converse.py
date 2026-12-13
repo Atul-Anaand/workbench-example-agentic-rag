@@ -294,7 +294,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 # Main chatbot panel. 
                 with gr.Row(equal_height=True):
                     with gr.Column(min_width=350):
-                        chatbot = gr.Chatbot(show_label=False, height=500)
+                        chatbot = gr.Chatbot(show_label=False, height=500, show_copy_button=True)
 
                 # V1.7: Mode selector toggle
                 with gr.Row(equal_height=True):
