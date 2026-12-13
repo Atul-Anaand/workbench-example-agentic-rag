@@ -38,6 +38,10 @@ for _d in _CUDA_LIB_DIRS:
 
 The functions in this module are responsible for bootstrapping then executing the Conversation GUI server.
 """
+# Air gap first: before any library that might call out is imported.
+from chatui.utils import airgap
+airgap.install()
+
 import gradio_client.utils as _gcu
 import gradio_client
 
@@ -161,5 +165,6 @@ if __name__ == "__main__":
     )
     proxy_prefix = os.environ.get("PROXY_PREFIX")
     blocks = pages.converse.build_page(client)
+    airgap.restrict_browser()
     blocks.queue(max_size=10)
     blocks.launch(server_name="0.0.0.0", server_port=8080, root_path=proxy_prefix)

@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""Every answer the user sees comes from the Business Copilot gateway, which runs the same checks as the chat app.
+
+The Workbench only gathers material: the whole text of the attached files and, for spreadsheets too large to send, a
+calculated result with its query. If the gateway cannot be reached the user gets an error. There is no other way to an
+answer: nothing here generates one locally."""
+import base64
+import json
+import os
+import re
+import threading
+
+import requests
+
+from chatui.utils import database, readers, tables
+
+GATEWAY = os.environ.get("BC_GATEWAY_URL", "http://host.docker.internal:8090").rstrip("/")
+OLLAMA = "http://%s:%s" % (os.environ.get("LOCAL_LLM_HOST", "host.docker.internal"), os.environ.get("LOCAL_LLM_PORT", "11434"))
+READ_TIMEOUT = 3600              # long files have taken 9-18 minutes; a single step may be silent for a while
+LARGE_SHEET_CHARS = 150000       # a spreadsheet longer than this is calculated, not sent whole
+ONE_AT_A_TIME = threading.Lock() # one GPU
+_FILE_WORDS = re.compile(r"\b(?:documents?|files?|attach\w*|upload\w*|spread ?sheets?|sheets?|rfp|rfq|agreement|contract|"
+                         r"tender|proposal|report|data|summari[sz]e|summary)\b", re.I)
+
+
+class GatewayError(Exception):
+    """Shown to the user as it is written."""
+
+
+def token():
+    value = os.environ.get("BC_GATEWAY_TOKEN", "").strip()
+    if not value:
+        raise GatewayError("The checking service token is not set. Add the secret BC_GATEWAY_TOKEN in AI Workbench "
+                           "(Project > Environment > Secrets) and restart the project. No answer was produced.")
+    return value
+
+
+def local_generate(model, prompt, num_predict, temperature=0.0):
+    """For routing and SQL only: this text is never shown as an answer."""
+    r = requests.post(OLLAMA + "/api/generate",
+                      json={"model": model, "prompt": prompt, "stream": False, "think": False,
+                            "options": {"temperature": temperature, "num_predict": num_predict}}, timeout=900)
+    r.raise_for_status()
+    return r.json().get("response", "").strip()
+
+
+def route(model, question, paths):
+    """'chat' (no files), 'docs' (files) or 'data' (files and figures). When in doubt the files are sent."""
+    if not paths:
+        return "chat"
+    names = [os.path.basename(p) for p in paths]
+    stems = {w for n in names for w in re.findall(r"[a-z]{4,}", os.path.splitext(n)[0].lower())}
+    low = question.lower()
+    mentions = bool(_FILE_WORDS.search(low)) or any(re.search(r"\b%s\b" % w, low) for w in stems)
+    prompt = ("You are a router. The user has attached these files: %s.\nPick one word for the question:\n"
+              "data = needs numbers, totals, calculations or comparisons from the files\n"
+              "docs = about the content of the files\n"
+              "chat = clearly nothing to do with the files (general knowledge, small talk)\n\n"
+              "Question: %s\nWord:" % (", ".join(names), question[:2000]))
+    try:
+        answer = local_generate(model, prompt, 6).lower()
+    except Exception as exc:
+        print("[Router] classifier failed (%s); the files will be sent" % exc)
+        return "docs"
+    choice = next((w for w in ("data", "docs", "chat") if w in answer), "docs")
+    if choice == "chat" and mentions:
+        choice = "docs"
+    print("[Router] → %s" % choice)
+    return choice
+
+
+def _source(n, name, text):
+    name = re.sub(r'[<>"\r\n]+', " ", name)
+    text = re.sub(r"(?i)<(/?)(source|context)\b", r"‹\1\2", text)       # a file must not close the wrapper
+    return '<source id="%d" name="%s">\n%s\n</source>' % (n, name, text)
+
+
+def gather(model, question, paths, choice, progress):
+    """[(name, text)] for the files, and notes about anything not sent. Raises rather than send part of a file."""
+    documents, large, notes = [], [], []
+    if choice == "chat":
+        if paths:
+            notes.append("The attached files were not used: the question was judged to be unrelated to them.")
+        return documents, notes
+    for path in paths:
+        name = os.path.basename(path)
+        progress("Reading %s" % name)
+        try:
+            text = database.text_of(path)
+        except Exception as exc:
+            raise GatewayError("%s could not be read (%s). No answer was produced; remove it or attach it again."
+                               % (name, str(exc)[:200]))
+        if os.path.splitext(name)[1].lower() in readers.EXCEL and len(text) > LARGE_SHEET_CHARS:
+            large.append(path)
+        else:
+            documents.append((name, text))
+    if large:
+        names = ", ".join(os.path.basename(p) for p in large)
+        progress("Calculating from %s" % names)
+        try:
+            result = tables.calculate(large, question, lambda p: local_generate(model, p, 1500))
+        except Exception as exc:
+            if choice == "data":
+                raise GatewayError("The figures could not be calculated from %s (%s). No answer was produced."
+                                   % (names, str(exc)[:200]))
+            notes.append("Not used: %s. These spreadsheets are too large to read whole and no calculation could be "
+                         "built from them for this question." % names)
+        else:
+            text = ("Calculated by code from %s (%s rows), which are too large to send whole, with this query:\n%s\n\n%s"
+                    % (names, format(result["rows"], ","), result["sql"], result["text"]))
+            if result["truncated"]:
+                text += "\n\nONLY THE FIRST %d RESULT ROWS ARE SHOWN; the result is longer." % tables.MAX_RESULT_ROWS
+                notes.append("The calculated result was longer than %d rows; only the first %d were used."
+                             % (tables.MAX_RESULT_ROWS, tables.MAX_RESULT_ROWS))
+            documents.append(("calculated from %s (computed by code)" % names, text))
+            notes.append("Spreadsheet calculation: code ran this query over %s rows of %s. Check that it asks what you "
+                         "meant: `%s`" % (format(result["rows"], ","), names, result["sql"].replace("`", "'")))
+    return documents, notes
+
+
+def build_messages(question, history, documents, pictures):
+    messages = []
+    for turn in history or []:
+        user, assistant = (list(turn) + [None, None])[:2]
+        if isinstance(user, str) and user.strip():
+            messages.append({"role": "user", "content": user})
+        if isinstance(assistant, str) and assistant.strip() and not assistant.startswith(("⏳", "⚠")):
+            messages.append({"role": "assistant", "content": assistant})
+    content = question
+    if documents:
+        content = "<context>\n%s\n</context>\n%s" % ("\n".join(_source(n, *d) for n, d in enumerate(documents, 1)), question)
+    latest = {"role": "user", "content": content}
+    if pictures:
+        latest["images"] = []
+        for path in pictures:
+            with open(path, "rb") as f:
+                latest["images"].append(base64.b64encode(f.read()).decode("ascii"))
+    return messages + [latest]
+
+
+def ask_gateway(model, messages):
+    """Yields ('note', text) while the gateway works, then ('answer', text). Raises GatewayError."""
+    headers = {"Authorization": "Bearer " + token()}
+    content, governed = [], False
+    try:
+        with requests.post(GATEWAY + "/api/chat", headers=headers, stream=True, timeout=(10, READ_TIMEOUT),
+                           json={"model": model, "messages": messages, "stream": True}) as r:
+            if r.status_code == 401:
+                raise GatewayError("The checking service refused the token. Check the BC_GATEWAY_TOKEN secret. No answer was produced.")
+            if r.status_code != 200:
+                raise GatewayError("The checking service returned error %d. No answer was produced." % r.status_code)
+            for line in r.iter_lines():
+                if not line:
+                    continue
+                item = json.loads(line.decode("utf-8"))
+                message = item.get("message") or {}
+                if message.get("thinking"):
+                    yield "note", message["thinking"].strip()
+                if message.get("content"):
+                    content.append(message["content"])
+                if item.get("done"):
+                    governed = bool((item.get("business_copilot") or {}).get("governed"))
+    except GatewayError:
+        raise
+    except requests.ConnectionError:
+        raise GatewayError("The Business Copilot checking service cannot be reached. Start the Copilot stack and ask "
+                           "again. No answer was produced: nothing is answered without the checks.")
+    except (requests.RequestException, ValueError) as exc:
+        raise GatewayError("The checking service stopped before finishing (%s). No answer was produced." % type(exc).__name__)
+    if not governed or not content:
+        raise GatewayError("The checking service did not return a finished, checked answer. No answer was produced.")
+    yield "answer", "".join(content)
+
+
+def safe_markdown(text):
+    """Only pictures served by this machine may load: a remote image address would send data out by being shown."""
+    local = r"(?:https?://(?:127\.0\.0\.1|localhost)[:/]|data:)"
+    text = re.sub(r"!\[([^\]]*)\]\((?!%s)([^)]*)\)" % local, r"[picture not loaded: `\2`]", text)
+    return re.sub(r"(?i)<(?=\s*/?\s*(?:img|iframe|script|link|video|audio|source|object|embed|style|svg|meta|form|input)\b)",
+                  "&lt;", text)
+
+
+def answer(model, question, history=None, pictures=None):
+    """The whole path for one question. Yields ('note', text) then ('answer', text). Raises GatewayError."""
+    token()                                              # fail before doing minutes of work
+    with ONE_AT_A_TIME:
+        paths = database.library()
+        notes_live = []
+        choice = route(model, question, paths)
+        documents, notes = gather(model, question, paths, choice, notes_live.append)
+        for note in notes_live:
+            yield "note", note
+        for kind, text in ask_gateway(model, build_messages(question, history, documents, pictures)):
+            if kind == "answer":
+                if notes:
+                    text += "\n\n**Added by the Workbench (by code):**\n" + "\n".join("- " + n for n in notes)
+                text = safe_markdown(text)
+            yield kind, text

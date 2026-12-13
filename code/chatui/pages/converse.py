@@ -29,15 +29,7 @@ import json
 import warnings
 warnings.filterwarnings("ignore", message=".*type is unknown.*")
 
-from langchain_core.runnables import RunnableConfig
-from langgraph.errors import GraphRecursionError 
-
-from requests.exceptions import HTTPError
 import traceback
-
-
-from chatui.utils.error_messages import QUERY_ERROR_MESSAGES
-from chatui.utils.graph import TavilyAPIError
 
 # UI names and labels
 SELF_HOSTED_TAB_NAME = "Self-Hosted Endpoint"
@@ -52,7 +44,6 @@ RECURSION_LIMIT = int(os.getenv("RECURSION_LIMIT", DEFAULT_RECURSION_LIMIT))
 
 
 # Local Ollama inference configuration.
-_UPLOADED_FILES = []
 LOCAL_LLM_ENABLED = os.getenv("LOCAL_LLM_ENABLED", "true").lower() in {
     "1", "true", "yes", "on"
 }
@@ -176,9 +167,8 @@ EXAMPLE_LINKS = "\n".join(doc_links)
 
 from chatui import assets, chat_client
 from chatui.prompts import prompts_nemotron
-from chatui.utils import compile, database, logger, gpu_compatibility
+from chatui.utils import database, governed, logger, readers, gpu_compatibility
 
-from langgraph.graph import END, StateGraph
 
 PATH = "/"
 TITLE = "Agentic RAG: Chat UI"
@@ -231,44 +221,9 @@ sys.stdout = logger.Logger("/project/code/output.log")
 
 # V1.6: Fetch available chat models from NGC API at runtime
 def fetch_ngc_models() -> list:
-    """Fetch the current list of chat-capable models from NGC."""
-    api_key = os.getenv("NVIDIA_API_KEY", "")
-    fallback = [
-        "nvidia/nemotron-3-super-120b-a12b",
-        "nvidia/nemotron-3-ultra-550b-a55b",
-        "nvidia/nemotron-3.5-lightning-30b-a3b",
-    ]
-    if not api_key:
-        print("[NGC] No NVIDIA_API_KEY set, using fallback list.")
-        return fallback
-
-    skip_keywords = [
-        "embed", "clip", "parse", "reward", "safety", "guard",
-        "detector", "calibration", "recurrentgemma", "deplot",
-        "kosmos", "vila", "neva", "diffusion", "synthetic",
-        "vision", "starcoder2", "palmyra", "riva-translate",
-        "nemoguard", "content-safety", "nemoretriever", "nemotron-parse",
-    ]
-
-    try:
-        resp = requests.get(
-            "https://integrate.api.nvidia.com/v1/models",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-
-        models = sorted(
-            m["id"] for m in data.get("data", [])
-            if not any(kw in m["id"].lower() for kw in skip_keywords)
-        )
-        print(f"[NGC] Auto-fetched {len(models)} chat models.")
-        return models if models else fallback
-
-    except Exception as e:
-        print(f"[NGC] Model fetch failed: {e}. Using fallback.")
-        return fallback
+    """Air gap: the cloud model list is never fetched; these names only fill the unused cloud dropdowns."""
+    return list(dict.fromkeys([NANO, SUPER, ULTRA, GENERATOR_MODEL, "nvidia/nemotron-3-super-120b-a12b",
+                               "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning-30b-a3b"]))
 
 # V1.7: Detect reasoning models that break JSON parsers
 REASONING_KEYWORDS = ["reasoning", "omni", "deepseek-r1", "-think"]
@@ -279,7 +234,6 @@ def is_reasoning_model(model_name: str) -> bool:
     name = model_name.lower()
     return any(kw in name for kw in REASONING_KEYWORDS)
 
-# V2.0: Analyze images via remote NGC vision model
 # V2.1: Local audio transcription via faster-whisper
 _WHISPER_MODEL_CACHE = {}
 
@@ -304,50 +258,6 @@ def _transcribe_audio_with_whisper(audio_path: str, language: str = "en") -> str
         return f"[Audio transcription failed: {e}]"
 
 
-def _analyze_image_with_vlm(image_path: str, question: str) -> str:
-    """Send an image to a remote VLM for analysis."""
-    import base64
-    api_key = os.getenv("NVIDIA_API_KEY", "")
-    if not api_key:
-        return "NVIDIA_API_KEY not set. Cannot analyze image."
-
-    try:
-        with open(image_path, "rb") as f:
-            image_b64 = base64.b64encode(f.read()).decode("utf-8")
-    except Exception as e:
-        return f"Could not read image file: {e}"
-
-    ext = os.path.splitext(image_path)[1].lower()
-    mime_map = {
-        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-        ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
-    }
-    mime = mime_map.get(ext, "image/jpeg")
-
-    payload = {
-        "model": "meta/llama-3.2-11b-vision-instruct",
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": question or "Describe this image in detail."},
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
-            ],
-        }],
-        "max_tokens": 1024,
-    }
-
-    try:
-        resp = requests.post(
-            "https://integrate.api.nvidia.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json=payload,
-            timeout=90,
-        )
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
-    except Exception as e:
-        return f"VLM call failed: {e}"
-
 def build_page(client: chat_client.ChatClient) -> gr.Blocks:
     """
     Build the gradio page to be mounted in the frame.
@@ -360,11 +270,6 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
     """
     kui_theme, kui_styles = assets.load_theme("kaizen")
     
-    """ Compile the agentic graph. """
-    
-    workflow = compile.compile_graph()
-    app = workflow.compile()
-
     """ List of currently supported models. """
     
     # V1.6: Auto-fetch the latest available NGC models
@@ -398,14 +303,14 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 with gr.Row(equal_height=True):
                     with gr.Column(scale=1, min_width=200):
                         mode_selector = gr.Dropdown(
-                            choices=["🌐 Remote (NGC)", "💻 Local (Ollama)"],
-                            value="💻 Local (Ollama)" if LOCAL_LLM_ENABLED else "🌐 Remote (NGC)",
+                            choices=["💻 Local (Ollama)"],
+                            value="💻 Local (Ollama)",
                             label="Mode",
                             interactive=True,
                         )
                     with gr.Column(scale=3, min_width=300):
                         mode_banner = gr.Markdown(
-                            value="💻 **Current Mode: Local (Ollama)**" if LOCAL_LLM_ENABLED else "🌐 **Current Mode: Remote (NGC)**",
+                            value="💻 **Current Mode: Local (Ollama), checked by Business Copilot**",
                             elem_classes=["mode-banner"],
                         )
 
@@ -414,8 +319,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                     with gr.Column(scale=3, min_width=450):
                         msg = gr.MultimodalTextbox(
                             show_label=False,
-                            placeholder="Enter text or attach a prompt (.md), image, or audio...",
-                            file_types=["image", "audio", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".md", ".txt"],
+                            placeholder="Ask, or attach files, pictures, audio or a prompt (.md)...",
+                            file_types=["image", "audio", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm"] + list(readers.SUPPORTED),
                             file_count="multiple",
                             container=False,
                             interactive=True,
@@ -452,7 +357,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                             agentic_flow = gr.Image("/project/code/chatui/static/agentic-flow.png", 
                                                     show_label=False,
                                                     show_download_button=False,
-                                                    interactive=False)
+                                                    interactive=False, visible=False)
 
                         with gr.Column():
                             step_1_btn = gr.Button("Step 1: Submit a sample query", elem_id="rag-inputs")
@@ -460,7 +365,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                 """
                                 ### Purpose: Generate and evaluate a generic response&nbsp;<ins>without</ins>&nbsp;RAG
 
-                                * Ensure both ``NVIDIA_API_KEY`` and ``TAVILY_API_KEY`` are configured in AI Workbench.
+                                * Answers come from the local model through the Business Copilot checks (secret ``BC_GATEWAY_TOKEN``).
                                 * Select a sample query from the chatbot on the left-hand side of the window.
                                 * Wait for the response to generate and evaluate the relevance of the response.
                                 """,
@@ -880,8 +785,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         gr.Markdown(
                             """                            
                             ##### Use the Documents tab to create a RAG context
-                            - Webpages: Enter URLs of webpages for the context
-                            - Files: Use files (pdf, csv, .txt) for the context
+                            - Webpages: switched off (this machine is not connected to the web for your questions)
+                            - Files: Word, PDF, Excel, PowerPoint, email, zip and text files
                             - Add to Context: Add documents to the context. Context is stored until you clear it.
                             - Clear Context: Resets the context to empty
                             """
@@ -902,7 +807,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                             with gr.TabItem("Files", id=1) as pdf_tab:
                                 docs_upload = gr.File(interactive=True, 
                                                           show_label=False, 
-                                                          file_types=[".pdf", ".txt", ".csv", ".md", ".docx", ".doc", ".pptx", ".xlsx", ".html", ".htm", ".eml"], 
+                                                          file_types=list(readers.SUPPORTED), 
                                                           file_count="multiple")
                                 docs_clear = gr.Button(value="Clear Context")
                                 context_files_display = gr.Markdown(
@@ -1187,27 +1092,14 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         """ These helper functions upload and clear the documents and webpages to/from the ChromaDB. """
 
         def _list_context_files():
-            """Read Chroma and return a markdown summary of loaded files."""
-            import os
-            from collections import Counter
-            try:
-                vs = database.Chroma(
-                    collection_name="rag-chroma",
-                    embedding_function=database.OllamaEmbeddings(),
-                    persist_directory="/project/data",
-                )
-                data = vs.get()
-                if not data["ids"]:
-                    return "_No documents in context._"
-                sources = Counter(m.get("source", "?") for m in data["metadatas"])
-                out = [f"**Documents in context ({len(sources)}):**", ""]
-                for src, count in sources.most_common():
-                    name = os.path.basename(src) if src != "?" else "unknown"
-                    suffix = "chunk" if count == 1 else "chunks"
-                    out.append(f"- `{name}` — {count} {suffix}")
-                return chr(10).join(out)
-            except Exception as e:
-                return f"_Could not read context: {e}_"
+            """Markdown list of the attached files."""
+            paths = database.library()
+            if not paths:
+                return "_No documents in context._"
+            out = [f"**Documents in context ({len(paths)}):**", ""]
+            for p in paths:
+                out.append(f"- `{os.path.basename(p)}`")
+            return chr(10).join(out)
 
 
         def _upload_documents_files(files, progress=gr.Progress()):
@@ -1215,73 +1107,33 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
             time.sleep(0.75)
             progress(0.5, desc="Uploading Docs")
             
-            import shutil
-            import os
-            
-            # Engineering Standard: Copy uploads to a deterministic landing zone
-            os.makedirs("/project/uploads", exist_ok=True)
-            for old_file in os.listdir("/project/uploads"):
-                os.remove(os.path.join("/project/uploads", old_file))
-                
-            for f in files:
-                src_path = getattr(f, 'path', getattr(f, 'name', str(f)))
-                if os.path.exists(src_path):
-                    filename = os.path.basename(src_path)
-                    dest_path = os.path.join("/project/uploads", filename)
-                    shutil.copy(src_path, dest_path)
-                    print(f"[Documents] Copied {filename} to /project/uploads/")
-
-            # Only ingest non-prompt files into Chroma
-            files_to_ingest = []
-            for f in files:
-                name = f.get('orig_name', '').lower() if isinstance(f, dict) else str(f).lower()
-                if not name.endswith(('.md', '.txt')):
-                    files_to_ingest.append(f)
-            
-            if files_to_ingest:
-                database.upload_files(files_to_ingest)
-                for _name, _reason in database.LOAD_FAILURES:
-                    gr.Warning(f"Could not read {_name}: {_reason}. It was NOT added to the context.")
+            database.upload_files(files)
+            for _name, _reason in database.LOAD_FAILURES:
+                gr.Warning(f"Could not read {_name}: {_reason}. It was NOT added to the context.")
             progress(0.75, desc="Cleaning Up")
             time.sleep(0.75)
             return {
                 url_docs_clear: gr.update(value="Clear Docs", variant="secondary", interactive=True),
                 docs_clear: gr.update(value="Clear Docs", variant="secondary", interactive=True),
-                agentic_flow: gr.update(visible=True),
+                agentic_flow: gr.update(visible=False),
                 context_files_display: gr.update(value=_list_context_files()),
                 docs_upload: gr.update(value=None),
             }
 
         def _upload_documents(docs: str, progress=gr.Progress()):
-            progress(0.2, desc="Initializing Task")
-            time.sleep(0.75)
-            progress(0.4, desc="Processing URL List")
-            docs_list = docs.splitlines()
-            progress(0.6, desc="Creating Context")
-            vectorstore = database.upload(docs_list)
-            progress(0.8, desc="Cleaning Up")
-            time.sleep(0.75)
-            if vectorstore is None:
-                return {
-                    url_docs_upload: gr.update(value="No valid URLS - Try again", variant="secondary", interactive=True),
-                    url_docs_clear: gr.update(value="Clear Context", variant="secondary", interactive=False),
-                    docs_clear: gr.update(value="Clear Context", variant="secondary", interactive=False),
-                    agentic_flow: gr.update(visible=False),  # or leave as-is if flow is independent
-                }
+            gr.Warning("Loading web pages is switched off: nothing on this machine is fetched from the web.")
             return {
-                url_docs_upload: gr.update(value="Context Created", variant="primary", interactive=False),
-                url_docs_clear: gr.update(value="Clear Context", variant="secondary", interactive=True),
-                docs_clear: gr.update(value="Clear Context", variant="secondary", interactive=True),
-                agentic_flow: gr.update(visible=True),
+                url_docs_upload: gr.update(value="Web pages are switched off", variant="secondary", interactive=False),
+                url_docs_clear: gr.update(interactive=True),
+                docs_clear: gr.update(interactive=True),
+                agentic_flow: gr.update(visible=False),
             }
 
         def _clear_documents(progress=gr.Progress()):
             progress(0.25, desc="Initializing Task")
             time.sleep(0.75)
             progress(0.5, desc="Clearing Context")
-            global _UPLOADED_FILES
-            _UPLOADED_FILES = []
-            database._clear()
+            database.clear()
             progress(0.75, desc="Cleaning Up")
             time.sleep(0.75)
             return {
@@ -1289,7 +1141,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 url_docs_clear: gr.update(value="Context Cleared", variant="primary", interactive=False),
                 docs_upload: gr.update(value=None),
                 docs_clear: gr.update(value="Context Cleared", variant="primary", interactive=False),
-                agentic_flow: gr.update(visible=True),
+                agentic_flow: gr.update(visible=False),
                 context_files_display: gr.update(value="_No documents in context._"),
             }
 
@@ -1413,140 +1265,71 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
 
         """ This helper function builds out the submission function call when a user submits a query. """
         
-# V2.0: Multimodal router - images to VLM, text to RAG pipeline
+# Attachments: documents join the library, pictures and audio go with this question. Nothing is dropped silently.
         def _multimodal_router(multimodal_value, *rag_args):
-            """Route text to RAG, images to VLM, audio to local Whisper."""
             if isinstance(multimodal_value, dict):
                 text = (multimodal_value.get("text") or "").strip()
                 files = multimodal_value.get("files") or []
             else:
-                text = str(multimodal_value or "").strip()
-                files = []
-        
-            IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
-            AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".aac", ".opus")
-            DOC_EXTS   = (".pdf", ".txt", ".csv", ".md", ".docx", ".doc",
-                          ".pptx", ".xlsx", ".html", ".htm", ".eml")
-        
-            image_paths = []
-            audio_paths = []
-            doc_paths   = []
+                text, files = str(multimodal_value or "").strip(), []
+            chat_history = rag_args[-1] if rag_args else []
+            label = text or "[Files uploaded]"
+
+            def show(reply):
+                return (gr.update(value={"text": "", "files": []}), chat_history + [[label, reply]],
+                        gr.update(), gr.update(value=None))
+
+            audio_exts = (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".aac", ".opus")
+            pictures, audio, documents, prompts, problems = [], [], [], [], []
             for f in files:
                 if isinstance(f, dict):
-                    p = f.get("path") or ""
-                    n = (f.get("orig_name") or f.get("name") or "").lower()
-                elif isinstance(f, str):
-                    p = f
-                    n = f.lower()
+                    path = f.get("path") or ""
+                    name = (f.get("orig_name") or f.get("name") or os.path.basename(path)).lower()
                 else:
-                    continue
-                if n.endswith(IMAGE_EXTS):
-                    image_paths.append(p)
-                elif n.endswith(AUDIO_EXTS):
-                    audio_paths.append(p)
-                elif n.endswith(DOC_EXTS):
-                    doc_paths.append(p)
-        
-            # ---------- Document Prompt Path (.md / .txt) ----------
-            DOC_EXTS = (".md", ".txt")
-            doc_prompts = []
-            for f in files:
-                if isinstance(f, dict):
-                    p = f.get("path") or ""
-                    n = (f.get("orig_name") or f.get("name") or "").lower()
-                elif isinstance(f, str):
-                    p = f
-                    n = f.lower()
-                else:
-                    continue
-                
-                if n.endswith(DOC_EXTS):
+                    path, name = str(f), str(f).lower()
+                if name.endswith(readers.PICTURES):
+                    pictures.append(path)
+                elif name.endswith(audio_exts):
+                    audio.append(path)
+                elif name.endswith(".md"):               # a prompt file: its text is part of the request
                     try:
-                        with open(p, 'r', encoding='utf-8') as doc_file:
-                            doc_prompts.append(doc_file.read())
-                    except Exception as e:
-                        print(f"[Prompt] Failed to read {n}: {e}")
+                        with open(path, encoding="utf-8") as fh:
+                            prompts.append(fh.read())
+                    except (OSError, UnicodeDecodeError) as e:
+                        problems.append(f"{os.path.basename(path)}: {e}")
+                elif name.endswith(readers.SUPPORTED):
+                    documents.append(path)
+                else:
+                    problems.append(f"{os.path.basename(path)}: unsupported file type")
 
-            # If we found .md/.txt files, append their text to the user's message
-            if doc_prompts:
-                text += "\n\n=== STRICT INSTRUCTIONS ===\n" + "\n".join(doc_prompts)
-                print(f"[Prompt] Attached {len(doc_prompts)} instruction file(s) directly to the prompt.")
+            if documents:
+                yield show("Reading your file(s)...")
+                database.upload_files(documents)
+                problems += [f"{n}: {r}" for n, r in database.LOAD_FAILURES]
+            if problems:
+                yield show("⚠ **Not every file could be read, so I have stopped here:**\n"
+                           + "\n".join("- " + x for x in problems)
+                           + "\n\nAn answer written from only some of your files could mislead you.")
+                return
+            if audio:
+                if len(audio) > 1:
+                    yield show("⚠ Send one audio file at a time. No answer was produced.")
+                    return
+                yield show("Transcribing audio locally...")
+                transcript = _transcribe_audio_with_whisper(audio[0])
+                if transcript.startswith("[Audio transcription failed"):
+                    yield show("⚠ " + transcript + " No answer was produced.")
+                    return
+                text = f"{text or 'Summarise this audio.'}\n\nAudio transcript (machine-made):\n{transcript}"
+            if prompts:
+                text += "\n\n=== STRICT INSTRUCTIONS ===\n" + "\n".join(prompts)
+            if not text:
+                text = ("Describe this image in detail." if pictures
+                        else "Summarise the attached documents." if documents else "")
+            yield from _my_build_stream(text, *rag_args, pictures=pictures)
 
-            # ---------- Image path ----------
-            if image_paths:
-                question = text or "Describe this image in detail."
-                chat_history = rag_args[-1] if rag_args else []
-        
-                print("")
-                print("[VLM] --------------------------------------------")
-                print("[VLM] Analyzing image: " + image_paths[0])
-                print("[VLM] Question: " + question)
-        
-                yield gr.update(value={"text": "", "files": []}), chat_history + [[text or "[Image uploaded]", "Analyzing image..."]], gr.update(show_label=False), gr.update(value=None)
-        
-                result = _analyze_image_with_vlm(image_paths[0], question)
-                print("[VLM] Analysis delivered")
-        
-                yield gr.update(value={"text": "", "files": []}), chat_history + [[text or "[Image uploaded]", result]], gr.update(show_label=False), gr.update(value=None)
-        
-            # ---------- Audio path ----------
-            elif audio_paths:
-                prompt = text or "Transcribe and analyze this audio."
-                chat_history = rag_args[-1] if rag_args else []
-        
-                print("")
-                print("[Whisper] --------------------------------------------")
-                print("[Whisper] Transcribing: " + audio_paths[0])
-        
-                yield gr.update(value={"text": "", "files": []}), chat_history + [[text or "[Audio uploaded]", "Transcribing audio locally..."]], gr.update(show_label=False), gr.update(value=None)
-        
-                transcript = _transcribe_audio_with_whisper(audio_paths[0])
-                print("[Whisper] Transcript: " + transcript[:120] + ("..." if len(transcript) > 120 else ""))
-        
-                # Now feed the transcribed text through the RAG pipeline
-                augmented_prompt = f"{prompt}\n\nAudio transcript:\n{transcript}"
-                yield from _my_build_stream(augmented_prompt, *rag_args)
-        
-            # ---------- Document path ----------
-            elif doc_paths:
-                chat_history = rag_args[-1] if rag_args else []
 
-                print("")
-                print("[Documents] --------------------------------------------")
-                print(f"[Documents] Ingesting {len(doc_paths)} file(s) from chat + button")
-                for p in doc_paths:
-                    print(f"[Documents]   - {p}")
-
-                yield (gr.update(value={"text": "", "files": []}),
-                       chat_history + [[text or "[Document uploaded]", "Ingesting document(s) into context..."]],
-                       gr.update(show_label=False), gr.update(value=None))
-
-                database.upload_files(doc_paths)
-
-                if database.LOAD_FAILURES:
-                    _lines = "\n".join(f"- {n}: {r}" for n, r in database.LOAD_FAILURES)
-                    _ok = len(doc_paths) - len(database.LOAD_FAILURES)
-                    _msg = ("**Some files could not be read and were NOT added to the context:**\n" + _lines +
-                            ("\n\nContinuing with the files that did load." if _ok > 0
-                             else "\n\nNo file could be read, so I have stopped here."))
-                    yield (gr.update(value={"text": "", "files": []}),
-                           chat_history + [[text or "[Document uploaded]", _msg]],
-                           gr.update(show_label=False), gr.update(value=None))
-                    if _ok <= 0:
-                        return
-                    if rag_args:   # keep the warning in the chat history above the coming answer
-                        rag_args = tuple(rag_args[:-1]) + (chat_history + [[text or "[Document uploaded]", _msg]],)
-
-                question = text or "Summarize the uploaded document."
-                yield from _my_build_stream(question, *rag_args)
-
-            # ---------- Text-only path ----------
-            else:
-                yield from _my_build_stream(text, *rag_args)
-        
-        
-        
-        _my_build_stream = functools.partial(_stream_predict, client, app)
+        _my_build_stream = functools.partial(_stream_predict, client)
 
         # Submit a sample query
         sample_query_1.click(
@@ -1728,8 +1511,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         def _switch_mode(selected_mode: str):
             is_remote = "Remote" in selected_mode
             remote_model = "nvidia/nemotron-3-super-120b-a12b"
-            local_router = "llama3:latest"
-            local_generator = "phi4:14b"
+            local_router = LOCAL_LLM_MODEL
+            local_generator = LOCAL_LLM_MODEL
             if is_remote:
                 return (
                     False, False, False, False, False,
@@ -1792,29 +1575,9 @@ def valid_input(query: str):
     return False if query.isspace() or query is None or query == "" or query == '' else True
 
 
-""" This helper function provides error outputs for the query. """
-def _get_query_error_message(e: Exception) -> str:
-    if isinstance(e, GraphRecursionError):
-        err = QUERY_ERROR_MESSAGES["GraphRecursionError"]
-    elif isinstance(e, HTTPError):
-        if e.response is not None and e.response.status_code == 401:
-            err = QUERY_ERROR_MESSAGES["AuthenticationError"]
-        else:
-            err = QUERY_ERROR_MESSAGES["HTTPError"]
-    elif isinstance(e, TavilyAPIError):
-        err = QUERY_ERROR_MESSAGES["TavilyAPIError"]
-    else:
-        err = QUERY_ERROR_MESSAGES["Unknown"]
-
-    return f"{err['title']}\n\n{err['body']}"
-
-
-
-
 """ This helper function executes and generates a response to the user query. """
 def _stream_predict(
     client: chat_client.ChatClient,
-    app, 
     question: str,
     model_generator: str,
     model_router: str,
@@ -1847,169 +1610,48 @@ def _stream_predict(
     nim_hallucination_id: str,
     nim_answer_id: str,
     chat_history: List[Tuple[str, str]],
+    pictures=None,
 ) -> Any:
 
-    global _UPLOADED_FILES
-    inputs = {"question": question, "file_paths": _UPLOADED_FILES, 
-              "generator_model_id": model_generator, 
-              "router_model_id": model_router, 
-              "retrieval_model_id": model_retrieval, 
-              "hallucination_model_id": model_hallucination, 
-              "answer_model_id": model_answer, 
-              "prompt_generator": prompt_generator, 
-              "prompt_router": prompt_router, 
-              "prompt_retrieval": prompt_retrieval, 
-              "prompt_hallucination": prompt_hallucination, 
-              "prompt_answer": prompt_answer, 
-              "router_use_nim": router_use_nim, 
-              "retrieval_use_nim": retrieval_use_nim, 
-              "generator_use_nim": generator_use_nim, 
-              "hallucination_use_nim": hallucination_use_nim, 
-              "nim_generator_ip": nim_generator_ip,
-              "nim_router_ip": nim_router_ip,
-              "nim_retrieval_ip": nim_retrieval_ip,
-              "nim_hallucination_ip": nim_hallucination_ip,
-              "nim_answer_ip": nim_answer_ip,
-              "nim_generator_port": nim_generator_port,
-              "nim_router_port": nim_router_port,
-              "nim_retrieval_port": nim_retrieval_port,
-              "nim_hallucination_port": nim_hallucination_port,
-              "nim_answer_port": nim_answer_port,
-              "nim_generator_id": nim_generator_id,
-              "nim_router_id": nim_router_id,
-              "nim_retrieval_id": nim_retrieval_id,
-              "nim_hallucination_id": nim_hallucination_id,
-              "nim_answer_id": nim_answer_id,
-              "answer_use_nim": answer_use_nim}
-    
+    """One question. The answer comes only from the Business Copilot gateway; any failure shows an error."""
+    cleared = gr.update(value={"text": "", "files": []})
+
+    def show(reply, trace=gr.update(), report=None):
+        return (cleared, chat_history + [[question, reply]], trace, gr.update(value=report))
+
     if not valid_input(question):
-        yield gr.update(value={"text": "", "files": []}), chat_history + [[str(question), "*** ERR: Unable to process query. Query cannot be empty. ***"]], gr.update(show_label=False), gr.update(value=None)
-    else:
-        print("\n[Query] ────────────────────────────────────────────")
-        print(f'[Query] Processing: "{question}"')
-        try:
-            actions = {}
-            config = RunnableConfig(recursion_limit=RECURSION_LIMIT)
-
-            # Show the question in the chat window immediately, before the first
-            # graph node finishes (the first node can take minutes on a local model).
-            yield gr.update(value={"text": "", "files": []}), chat_history + [[question, "⏳ Working on it..."]], gr.update(show_label=False), gr.update(value=None)
-
-            # Map graph node names to user-facing progress messages
-            stage_messages = {
-                "retrieve": "🔍 Searching your documents...",
-                "grade_documents": "✅ Checking document relevance...",
-                "websearch": "🌐 Searching the web...",
-                "duckdb_agent": "📊 Analysing your spreadsheets...",
-                "chat": "💬 Answering...",
-                "generate": "✍️ Generating answer...",
-            }
-
-            node_name = ""
-            for output in app.stream(inputs, config=config):
-                actions.update(output)
-                node_name = next(iter(output.keys()), "")
-                stage_msg = stage_messages.get(node_name, "Working on getting you the best answer...")
-                yield gr.update(value={"text": "", "files": []}), chat_history + [[question, stage_msg]], gr.update(value=actions), gr.update(value=None)
-                time.sleep(0.4)  # force Gradio to render each stage
-                for key, value in output.items():
-                    final_value = value
-            print("[Query] ✓ Response delivered to the chat window")
-
-            # Direct chat answers: no report, chart or PDF.
-            if node_name == "chat":
-                yield gr.update(value={"text": "", "files": []}), chat_history + [[question, final_value["generation"]]], gr.update(show_label=False), gr.update(value=None)
-                return
-            
-            # Save the report to disk BEFORE yielding to the UI
+        yield show("*** ERR: Unable to process query. Query cannot be empty. ***")
+        return
+    model = (nim_generator_id or "").strip() or LOCAL_LLM_MODEL
+    print("\n[Query] ────────────────────────────────────────────")
+    print(f"[Query] Processing a question ({len(question)} characters)")
+    try:
+        yield show("⏳ Working on it...")
+        notes, reply = [], None
+        for kind, text in governed.answer(model, question, chat_history, pictures):
+            if kind == "note":
+                notes.append(text)
+                yield show("⏳ " + text, gr.update(value={"stages": notes}))
+            else:
+                reply = text
+        report_path = None
+        try:                                     # a copy of exactly what was released
             import datetime
-            import os
-            try:
-                os.makedirs("/output_local", exist_ok=True)
-                timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                report_path = f"/output_local/Consulting_Report_{timestamp}.md"
-                with open(report_path, "w", encoding="utf-8") as rf:
-                    rf.write(final_value["generation"])
-                print(f"[Output] ✓ Report successfully saved to {report_path}")
-                
-                # --- PDF EXPORT ENGINE (Base64 Safe) ---
-                try:
-                    import markdown
-                    from xhtml2pdf import pisa
-                    import os
-                    import base64
-                    
-                    pdf_filename = report_path.split("/")[-1].replace(".md", ".pdf")
-                    pdf_path = f"/output_local/{pdf_filename}"
-                    tmp_pdf = f"/tmp/{pdf_filename}"
-                    
-                    html_body = markdown.markdown(final_value["generation"])
-                    html_wrapper = f"""
-                    <html>
-                    <head>
-                    <style>
-                        @page {{ margin: 2cm; }}
-                        body {{ font-family: Helvetica, sans-serif; font-size: 11pt; line-height: 1.6; color: #333; }}
-                        h1, h2, h3 {{ color: #1a365d; }}
-                        table {{ width: 100%; border-collapse: collapse; margin-top: 10px; }}
-                        th, td {{ border: 1px solid #cbd5e1; padding: 8px; text-align: left; }}
-                        th {{ background-color: #f1f5f9; }}
-                        .chart-container {{ text-align: center; margin-top: 20px; page-break-inside: avoid; }}
-                    </style>
-                    </head>
-                    <body>
-                        {html_body}
-                    """
-                    
-                    chart_path = None
-                    for doc in final_value.get("documents", []):
-                        if doc.metadata.get("chart_path"):
-                            chart_path = doc.metadata["chart_path"]
-                            break
-                            
-                    if chart_path and os.path.exists(chart_path):
-                        try:
-                            with open(chart_path, "rb") as img_file:
-                                b64_str = base64.b64encode(img_file.read()).decode("utf-8")
-                            html_wrapper += f'<div class="chart-container"><img src="data:image/png;base64,{b64_str}" style="width:100%; max-width:600px;"></div>'
-                            print(f"[Output] ✓ Chart embedded in PDF as Base64")
-                        except Exception as img_err:
-                            print(f"[Output] ⚠ Could not embed chart: {img_err}")
-                        
-                    html_wrapper += "</body></html>"
-                    
-                    # Write to /tmp first, then copy to G: drive
-                    with open(tmp_pdf, "wb") as pdf_file:
-                        pisa_status = pisa.CreatePDF(html_wrapper, dest=pdf_file)
-                        
-                    if not pisa_status.err:
-                        import shutil
-                        shutil.copy(tmp_pdf, pdf_path)
-                        print(f"[Output] ✓ PDF successfully saved to {pdf_path}")
-                    else:
-                        print(f"[Output] ⚠ PDF generation error: {pisa_status.err}")
-                except Exception as pdf_err:
-                    print(f"[Output] ⚠ PDF generation skipped: {pdf_err}")
-                    
-            except Exception as e:
-                print(f"[Output] ✗ Failed to save report: {e}")
-                report_path = None
-
-            # Create a temporary copy for Gradio to serve safely
-            import shutil
-            safe_path = f"/tmp/gradio/{timestamp}_Report.md"
             os.makedirs("/tmp/gradio", exist_ok=True)
-            shutil.copy(report_path, safe_path)
-            
-            yield gr.update(value={"text": "", "files": []}), chat_history + [[question, final_value["generation"]]], gr.update(show_label=False), gr.update(value=safe_path)
-
-        except Exception as e:
-            traceback.print_exc()
-
-            message = _get_query_error_message(e)
-            print(f"[Query] ✗ Query failed ({type(e).__name__}) — an explanation was posted to the chat window")
-
-            yield gr.update(value={"text": "", "files": []}), chat_history + [[question, message]], gr.update(show_label=False), gr.update(value=None)
+            report_path = f"/tmp/gradio/{datetime.datetime.now():%Y%m%d_%H%M%S}_Report.md"
+            with open(report_path, "w", encoding="utf-8") as f:
+                f.write(reply)
+        except OSError as e:
+            print(f"[Output] ✗ Could not save the report: {e}")
+            report_path = None
+        print("[Query] ✓ Checked answer delivered")
+        yield show(reply, report=report_path)
+    except governed.GatewayError as e:
+        print(f"[Query] ✗ {e}")
+        yield show("⚠ " + str(e))
+    except Exception as e:
+        traceback.print_exc()
+        yield show(f"⚠ The question could not be processed ({type(e).__name__}). No answer was produced.")
 
 
 _support_matrix_cache = None
