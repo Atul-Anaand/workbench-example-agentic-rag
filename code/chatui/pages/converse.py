@@ -87,7 +87,8 @@ if LOCAL_LLM_MODEL not in LOCAL_MODELS:
 NANO = "nvidia/nemotron-3.5-lightning-30b-a3b"      # router, retrieval grader: fast
 SUPER = "nvidia/nemotron-3.5-super-vl-120b-a12b"    # both answer graders: not the model that wrote
 ULTRA = "nvidia/nemotron-3-ultra-550b-a55b"
-GENERATOR_MODEL = ULTRA
+STEP = "stepfun-ai/step-5-preview"                  # generator; a preview, so SUPER stands in if it is withdrawn
+GENERATOR_MODEL = STEP
 
 # check if the internal API is set
 INTERNAL_API = os.getenv('INTERNAL_API', 'no')
@@ -217,7 +218,7 @@ sys.stdout = logger.Logger("/project/code/output.log")
 # V1.6: Fetch available chat models from NGC API at runtime
 def fetch_ngc_models() -> list:
     """Starting names for the hosted dropdowns; the live list is fetched only when the user picks hosted mode."""
-    return [NANO, SUPER, ULTRA]
+    return [NANO, SUPER, STEP, ULTRA]
 
 # V1.7: Detect reasoning models that break JSON parsers
 REASONING_KEYWORDS = ["reasoning", "omni", "deepseek-r1", "-think"]
@@ -1533,7 +1534,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
             local_generator = LOCAL_LLM_MODEL
             live = hosted.models() if is_remote else []
             def pick(wanted):
-                value = wanted if not live or wanted in live else next((m for m in live if "nemotron" in m), live[0])
+                value = wanted if not live or wanted in live else SUPER if SUPER in live else live[0]
                 return gr.update(choices=live or model_list, value=value)
             if is_remote:
                 return (
