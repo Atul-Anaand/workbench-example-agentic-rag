@@ -162,7 +162,7 @@ EXAMPLE_LINKS = "\n".join(doc_links)
 
 from chatui import assets, chat_client
 from chatui.prompts import prompts_nemotron
-from chatui.utils import database, governed, hosted, logger, readers, gpu_compatibility
+from chatui.utils import database, filetypes, governed, hosted, logger, readers, gpu_compatibility
 
 
 PATH = "/"
@@ -326,6 +326,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
 
                     with gr.Column(scale=1, min_width=150):
                         _ = gr.ClearButton([msg, chatbot], value="Clear Chat History")
+
+                attached_files = gr.HTML(filetypes.panel(database.library()))
 
                 # Download Report Row
                 with gr.Row():
@@ -808,8 +810,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                                           file_types=list(readers.SUPPORTED), 
                                                           file_count="multiple")
                                 docs_clear = gr.Button(value="Clear Context")
-                                context_files_display = gr.Markdown(
-                                    value="_No documents in context._",
+                                context_files_display = gr.HTML(
+                                    value=filetypes.panel(database.library()) or "No documents in context.",
                                     elem_id="context-files-panel",
                                 )
     
@@ -1089,15 +1091,12 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         
         """ These helper functions upload and clear the documents and webpages to/from the ChromaDB. """
 
+        def _refresh_attached():
+            return filetypes.panel(database.library())
+
         def _list_context_files():
             """Markdown list of the attached files."""
-            paths = database.library()
-            if not paths:
-                return "_No documents in context._"
-            out = [f"**Documents in context ({len(paths)}):**", ""]
-            for p in paths:
-                out.append(f"- `{os.path.basename(p)}`")
-            return chr(10).join(out)
+            return filetypes.panel(database.library()) or "No documents in context."
 
 
         def _upload_documents_files(files, progress=gr.Progress()):
@@ -1140,13 +1139,14 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 docs_upload: gr.update(value=None),
                 docs_clear: gr.update(value="Context Cleared", variant="primary", interactive=False),
                 agentic_flow: gr.update(visible=False),
-                context_files_display: gr.update(value="_No documents in context._"),
+                context_files_display: gr.update(value="No documents in context."),
             }
 
         url_docs_upload.click(_upload_documents, [url_docs], [url_docs_upload, url_docs_clear, docs_clear, agentic_flow])
-        url_docs_clear.click(_clear_documents, [], [url_docs_upload, url_docs_clear, docs_upload, docs_clear, agentic_flow, context_files_display])
-        docs_upload.upload(_upload_documents_files, [docs_upload], [url_docs_clear, docs_clear, agentic_flow, context_files_display, docs_upload])
-        docs_clear.click(_clear_documents, [], [url_docs_upload, url_docs_clear, docs_upload, docs_clear, agentic_flow, context_files_display])
+        for event in (url_docs_clear.click(_clear_documents, [], [url_docs_upload, url_docs_clear, docs_upload, docs_clear, agentic_flow, context_files_display]),
+                      docs_upload.upload(_upload_documents_files, [docs_upload], [url_docs_clear, docs_clear, agentic_flow, context_files_display, docs_upload]),
+                      docs_clear.click(_clear_documents, [], [url_docs_upload, url_docs_clear, docs_upload, docs_clear, agentic_flow, context_files_display])):
+            event.then(_refresh_attached, None, attached_files)
 
         """ These helper functions set state and prompts when either the NIM or API Endpoint tabs are selected. """
         
@@ -1486,7 +1486,9 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                chatbot], [msg, chatbot, actions, download_file]
         )
         
-        msg.submit(
+        page.load(_refresh_attached, None, attached_files)
+
+        sent = msg.submit(
             _multimodal_router, [msg, 
                                model_generator,
                                model_router,
@@ -1522,6 +1524,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                web_search_box,
                                chatbot], [msg, chatbot, actions, download_file]
         )
+        sent.then(_refresh_attached, None, attached_files)
 
         # V1.7: Mode selector change handler
         def _switch_mode(selected_mode: str):

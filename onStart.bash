@@ -32,4 +32,10 @@ if ! python3 -c "import duckdb" 2>/dev/null; then
     pip install --user -i https://pypi.tuna.tsinghua.edu.cn/simple duckdb tabulate pandas matplotlib openpyxl
 fi
 
+# reader for .xlsb workbooks
+if ! python3 -c "import python_calamine" 2>/dev/null; then
+    echo "[onStart] python-calamine missing — installing..."
+    pip install --user -i https://pypi.tuna.tsinghua.edu.cn/simple python-calamine
+fi
+
 echo "[onStart] environment ready"

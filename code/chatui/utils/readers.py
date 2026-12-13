@@ -42,7 +42,8 @@ def excel_text(path):
         return None
 
     text_parts = []
-    xls = pd.ExcelFile(self.file_path)
+    # .xlsb is read by calamine, which keeps dates as dates; the other workbook types keep their usual reader
+    xls = pd.ExcelFile(self.file_path, engine="calamine" if self.file_path.lower().endswith(".xlsb") else None)
     for sheet_name in xls.sheet_names:
         df = pd.read_excel(xls, sheet_name=sheet_name, header=None, dtype=object)
         rows = [(i + 1, [(c, v) for c, v in enumerate(r) if pd.notna(v) and str(v).strip()]) for i, r in enumerate(df.values.tolist())]

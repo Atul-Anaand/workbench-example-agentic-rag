@@ -47,7 +47,8 @@ def _sheets(path):
     key = (path, os.stat(path).st_mtime_ns)
     if key not in _CACHE:
         out = []
-        for sheet, raw in pd.read_excel(path, sheet_name=None, header=None).items():
+        engine = "calamine" if path.lower().endswith(".xlsb") else None
+        for sheet, raw in pd.read_excel(path, sheet_name=None, header=None, engine=engine).items():
             df = _frame(raw)
             if df is not None:
                 out.append((str(sheet), df))
