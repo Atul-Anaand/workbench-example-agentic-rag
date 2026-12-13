@@ -180,7 +180,7 @@ def safe_markdown(text):
                   "&lt;", text)
 
 
-def answer(model, question, history=None, pictures=None):
+def answer(model, question, history=None, pictures=None, extra_notes=()):
     """The whole path for one question. Yields ('note', text) then ('answer', text). Raises GatewayError."""
     token()                                              # fail before doing minutes of work
     with ONE_AT_A_TIME:
@@ -192,6 +192,7 @@ def answer(model, question, history=None, pictures=None):
             yield "note", note
         for kind, text in ask_gateway(model, build_messages(question, history, documents, pictures)):
             if kind == "answer":
+                notes = notes + list(extra_notes)
                 if notes:
                     text += "\n\n**Added by the Workbench (by code):**\n" + "\n".join("- " + n for n in notes)
                 text = safe_markdown(text)

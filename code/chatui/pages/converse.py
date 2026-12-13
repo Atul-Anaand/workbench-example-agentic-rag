@@ -236,13 +236,15 @@ def is_reasoning_model(model_name: str) -> bool:
 
 # V2.1: Local audio transcription via faster-whisper
 _WHISPER_MODEL_CACHE = {}
+WHISPER_DIR = "/project/data/whisper-small"
 
 def _get_whisper_model():
-    """Load (and cache) the faster-whisper small model on GPU."""
+    """Load (and cache) the speech model from disk. CPU: the chat model already fills most of the graphics card."""
     if "small" not in _WHISPER_MODEL_CACHE:
         from faster_whisper import WhisperModel
-        print("[Whisper] Loading 'small' model on CUDA (this may take a moment)...")
-        _WHISPER_MODEL_CACHE["small"] = WhisperModel("small", device="cuda", compute_type="float16")
+        if not os.path.isfile(os.path.join(WHISPER_DIR, "model.bin")):
+            raise FileNotFoundError("the speech model is not on this computer (expected in %s)" % WHISPER_DIR)
+        _WHISPER_MODEL_CACHE["small"] = WhisperModel(WHISPER_DIR, device="cpu", compute_type="int8", local_files_only=True)
         print("[Whisper] Model loaded.")
     return _WHISPER_MODEL_CACHE["small"]
 
@@ -1302,6 +1304,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 else:
                     problems.append(f"{os.path.basename(path)}: unsupported file type")
 
+            added_notes = []
             if documents:
                 yield show("Reading your file(s)...")
                 database.upload_files(documents)
@@ -1321,12 +1324,14 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                     yield show("⚠ " + transcript + " No answer was produced.")
                     return
                 text = f"{text or 'Summarise this audio.'}\n\nAudio transcript (machine-made):\n{transcript}"
+                added_notes.append("Your audio was turned into text by a speech model, which can mishear names and figures. "
+                                   "Figures from it count as your input in the receipt, so check this transcript: \"%s\"" % transcript)
             if prompts:
                 text += "\n\n=== STRICT INSTRUCTIONS ===\n" + "\n".join(prompts)
             if not text:
                 text = ("Describe this image in detail." if pictures
                         else "Summarise the attached documents." if documents else "")
-            yield from _my_build_stream(text, *rag_args, pictures=pictures)
+            yield from _my_build_stream(text, *rag_args, pictures=pictures, extra_notes=added_notes)
 
 
         _my_build_stream = functools.partial(_stream_predict, client)
@@ -1611,6 +1616,7 @@ def _stream_predict(
     nim_answer_id: str,
     chat_history: List[Tuple[str, str]],
     pictures=None,
+    extra_notes=(),
 ) -> Any:
 
     """One question. The answer comes only from the Business Copilot gateway; any failure shows an error."""
@@ -1628,7 +1634,7 @@ def _stream_predict(
     try:
         yield show("⏳ Working on it...")
         notes, reply = [], None
-        for kind, text in governed.answer(model, question, chat_history, pictures):
+        for kind, text in governed.answer(model, question, chat_history, pictures, extra_notes):
             if kind == "note":
                 notes.append(text)
                 yield show("⏳ " + text, gr.update(value={"stages": notes}))
