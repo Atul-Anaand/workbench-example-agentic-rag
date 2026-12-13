@@ -83,12 +83,12 @@ if LOCAL_LLM_MODEL not in LOCAL_MODELS:
 
 
 # Model identifiers with prefix
-# Hosted role models, chosen by test on 2026-12-13. NVIDIA retires models; a 410 error means pick another.
-NANO = "nvidia/nemotron-3.5-lightning-30b-a3b"      # router, retrieval grader: fast
-SUPER = "nvidia/nemotron-3.5-super-vl-120b-a12b"    # both answer graders: not the model that wrote
-ULTRA = "nvidia/nemotron-3-ultra-550b-a55b"
-STEP = "stepfun-ai/step-5-preview"                  # generator; a preview, so SUPER stands in if it is withdrawn
-GENERATOR_MODEL = STEP
+# Hosted role models, chosen by test on 2026-12-13 (test_hosted_lineup.py). NVIDIA retires models; a 410 error means
+# pick another. step-5-preview was dropped: it failed 2 of 3 long answers.
+NANO = "nvidia/nemotron-3.5-lightning-30b-a3b"      # retrieval grader: fast
+SUPER = "nvidia/nemotron-3.5-super-vl-120b-a12b"    # router, generator
+ULTRA = "nvidia/nemotron-3-ultra-550b-a55b"         # both answer graders: not the model that wrote
+ROUTER_MODEL, GENERATOR_MODEL, GRADER_MODEL = SUPER, SUPER, ULTRA
 
 # check if the internal API is set
 INTERNAL_API = os.getenv('INTERNAL_API', 'no')
@@ -218,7 +218,7 @@ sys.stdout = logger.Logger("/project/code/output.log")
 # V1.6: Fetch available chat models from NGC API at runtime
 def fetch_ngc_models() -> list:
     """Starting names for the hosted dropdowns; the live list is fetched only when the user picks hosted mode."""
-    return [NANO, SUPER, STEP, ULTRA]
+    return [NANO, SUPER, ULTRA]
 
 # V1.7: Detect reasoning models that break JSON parsers
 REASONING_KEYWORDS = ["reasoning", "omni", "deepseek-r1", "-think"]
@@ -443,7 +443,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                     with gr.TabItem("API Endpoints", id=0) as router_api:
                                         router_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
                                         model_router = gr.Dropdown(model_list_non_reasoning, allow_custom_value=True, 
-                                                                value=NANO,
+                                                                value=ROUTER_MODEL,
                                                                 label="Select a Model",
                                                                 elem_id="rag-inputs", 
                                                                 interactive=True)
@@ -652,7 +652,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                     hallucination_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
                                     with gr.TabItem("API Endpoints", id=0) as hallucination_api:
                                         model_hallucination = gr.Dropdown(model_list_non_reasoning, allow_custom_value=True, 
-                                                                                value=SUPER,
+                                                                                value=GRADER_MODEL,
                                                                                 label="Select a Model",
                                                                                 elem_id="rag-inputs", 
                                                                                 interactive=True)
@@ -721,7 +721,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                     answer_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
                                     with gr.TabItem("API Endpoints", id=0) as answer_api:
                                         model_answer = gr.Dropdown(model_list_non_reasoning, allow_custom_value=True, 
-                                                                        value=SUPER,
+                                                                        value=GRADER_MODEL,
                                                                         elem_id="rag-inputs",
                                                                         label="Select a Model",
                                                                         interactive=True)
@@ -1539,11 +1539,11 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
             if is_remote:
                 return (
                     False, False, False, False, False,
-                    pick(NANO),
+                    pick(ROUTER_MODEL),
                     pick(NANO),
                     pick(GENERATOR_MODEL),
-                    pick(SUPER),
-                    pick(SUPER),
+                    pick(GRADER_MODEL),
+                    pick(GRADER_MODEL),
                     gr.update(value=local_router),
                     gr.update(value=local_router),
                     gr.update(value=local_generator),
@@ -1561,11 +1561,11 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
             else:
                 return (
                     True, True, True, True, True,
-                    pick(NANO),
+                    pick(ROUTER_MODEL),
                     pick(NANO),
                     pick(GENERATOR_MODEL),
-                    pick(SUPER),
-                    pick(SUPER),
+                    pick(GRADER_MODEL),
+                    pick(GRADER_MODEL),
                     gr.update(value=local_router),
                     gr.update(value=local_router),
                     gr.update(value=local_generator),
@@ -1607,6 +1607,14 @@ def valid_input(query: str):
 
 
 """ This helper function executes and generates a response to the user query. """
+def _step(started, text):
+    """One line in the Actions Console: when, how long since the question arrived, and what happened. Never the
+    question, the answer or file contents."""
+    now = time.time()
+    print("[Step] %s UTC +%4.0fs  %s" % (time.strftime("%H:%M:%S", time.gmtime(now)), now - started,
+                                       " ".join(str(text).split())[:90]))
+
+
 def _stream_predict(
     client: chat_client.ChatClient,
     question: str,
@@ -1649,6 +1657,7 @@ def _stream_predict(
 
     """One question. The answer comes only from the Business Copilot gateway; any failure shows an error."""
     cleared = gr.update(value={"text": "", "files": []})
+    started = time.time()
 
     def show(reply, trace=gr.update(), report=None):
         return (cleared, chat_history + [[question, reply]], trace, gr.update(value=report))
@@ -1667,11 +1676,17 @@ def _stream_predict(
             texts = {"router": prompt_router, "retrieval": prompt_retrieval, "generator": prompt_generator,
                      "hallucination": prompt_hallucination, "answer": prompt_answer}
             stages = []
+            _step(started, "Hosted models: " + ", ".join("%s=%s" % (r, m.split("/")[-1]) for r, m in roles.items()))
             for kind, text in hosted.run(question, roles, texts, chat_history, bool(web_search)):
                 if kind == "note":
                     stages.append(text)
+                    _step(started, text)
                     yield show("⏳ " + text, gr.update(value={"stages": stages}))
                 else:
+                    for line in text.split("**What each role did")[-1].split("\n"):
+                        if line.startswith("- ") and "What each role did" in text:
+                            _step(started, line[2:])
+                    _step(started, "Answer delivered (%d characters, NOT CHECKED)" % len(text))
                     yield show(governed.safe_markdown(text))
         except hosted.HostedError as e:
             print(f"[Query] ✗ {e}")
@@ -1685,10 +1700,12 @@ def _stream_predict(
     print(f"[Query] Processing a question ({len(question)} characters)")
     try:
         yield show("⏳ Working on it...")
+        _step(started, "Local model %s; %d file(s) in context" % (model, len(database.library())))
         notes, reply = [], None
         for kind, text in governed.answer(model, question, chat_history, pictures, extra_notes):
             if kind == "note":
                 notes.append(text)
+                _step(started, text)
                 yield show("⏳ " + text, gr.update(value={"stages": notes}))
             else:
                 reply = text
@@ -1702,6 +1719,7 @@ def _stream_predict(
         except OSError as e:
             print(f"[Output] ✗ Could not save the report: {e}")
             report_path = None
+        _step(started, "Trust receipt: " + ("present" if "Trust receipt" in reply else "none"))
         print("[Query] ✓ Checked answer delivered")
         yield show(reply, report=report_path)
     except governed.GatewayError as e:
