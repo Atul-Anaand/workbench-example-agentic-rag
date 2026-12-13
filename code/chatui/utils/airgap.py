@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Air gap enforced by code (2026-12-13): this process may talk to this machine only.
 
+One exception, the user's choice of hosted mode: inside `with hosted():` the current thread may also reach the two
+hosted services in HOSTED_NAMES. Every other thread stays closed.
+
 A Python audit hook sees every name lookup and every connection made through the socket module and raises before
 anything is sent. It cannot be removed once installed. Cloud keys are dropped from the environment and library
 telemetry is switched off. Not covered: programs started as sub-processes (only pdftoppm, pdftotext and tesseract are
@@ -8,10 +11,15 @@ used) and network code that bypasses the socket module (uvloop's own connector s
 import os
 import socket
 import sys
+import threading
+from contextlib import contextmanager
 
 ALLOWED_NAMES = {"localhost", "host.docker.internal", "ip6-localhost", socket.gethostname()}
 ALLOWED_IPS = {"127.0.0.1", "::1", "0.0.0.0", "::"}
 BLOCKED = []                     # (event, target) of everything refused, for the tests and the log
+HOSTED_NAMES = {"integrate.api.nvidia.com", "api.tavily.com"}
+_HOSTED = threading.local()      # .ips is a set only while this thread is inside hosted()
+_KEYS = {}                       # cloud keys, taken out of the environment; only hosted mode asks for them
 _installed = False
 
 
@@ -19,7 +27,24 @@ class AirGapError(OSError):
     pass
 
 
+def cloud_key(name):
+    return _KEYS.get(name, "")
+
+
+@contextmanager
+def hosted():
+    """Let this thread reach HOSTED_NAMES. Do not yield from a generator inside: the next step may run elsewhere."""
+    _HOSTED.ips = set()
+    try:
+        yield
+    finally:
+        _HOSTED.ips = None
+
+
 def _env():
+    for name in ("NVIDIA_API_KEY", "TAVILY_API_KEY"):
+        if os.environ.get(name, "").strip():
+            _KEYS[name] = os.environ[name].strip()
     for key in ("NVIDIA_API_KEY", "TAVILY_API_KEY", "LANGCHAIN_API_KEY", "LANGSMITH_API_KEY", "HTTP_PROXY",
                 "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         os.environ.pop(key, None)
@@ -45,11 +70,24 @@ def install():
         except OSError:
             pass
 
+    resolve = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        found = resolve(host, *args, **kwargs)
+        ips = getattr(_HOSTED, "ips", None)
+        if ips is not None and host in HOSTED_NAMES:
+            ips.update(i[4][0] for i in found)       # the addresses the next connect on this thread may use
+        return found
+
+    socket.getaddrinfo = getaddrinfo
+
     def hook(event, args):
+        opened = getattr(_HOSTED, "ips", None)
         if event in ("socket.getaddrinfo", "socket.gethostbyname"):
             host = args[0]
             host = host.decode() if isinstance(host, bytes) else host
-            if host and host not in ALLOWED_NAMES and host not in ALLOWED_IPS:
+            if host and host not in ALLOWED_NAMES and host not in ALLOWED_IPS \
+                    and not (opened is not None and (host in HOSTED_NAMES or host in opened)):
                 _refuse(event, host)
         elif event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
             address = args[-1]
@@ -57,7 +95,8 @@ def install():
                 host = str(address[0])
                 if host.startswith("::ffff:"):
                     host = host[7:]
-                if host not in ALLOWED_IPS and host not in ALLOWED_NAMES and not host.startswith("127."):
+                if host not in ALLOWED_IPS and host not in ALLOWED_NAMES and not host.startswith("127.") \
+                        and not (opened is not None and address[0] in opened):
                     _refuse(event, address[0])
 
     sys.addaudithook(hook)

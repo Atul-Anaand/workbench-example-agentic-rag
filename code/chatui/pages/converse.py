@@ -85,7 +85,7 @@ if LOCAL_LLM_MODEL not in LOCAL_MODELS:
 # Model identifiers with prefix
 NANO = "nvidia/nemotron-3-nano-30b-a3b"
 SUPER = "nvidia/llama-3.1-nemotron-70b-instruct"
-GENERATOR_MODEL = "nvidia/llama-3.1-nemotron-70b-instruct"
+GENERATOR_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 ULTRA = "nvidia/nemotron-3-ultra-550b-a55b"
 
 # check if the internal API is set
@@ -167,7 +167,7 @@ EXAMPLE_LINKS = "\n".join(doc_links)
 
 from chatui import assets, chat_client
 from chatui.prompts import prompts_nemotron
-from chatui.utils import database, governed, logger, readers, gpu_compatibility
+from chatui.utils import database, governed, hosted, logger, readers, gpu_compatibility
 
 
 PATH = "/"
@@ -221,7 +221,7 @@ sys.stdout = logger.Logger("/project/code/output.log")
 
 # V1.6: Fetch available chat models from NGC API at runtime
 def fetch_ngc_models() -> list:
-    """Air gap: the cloud model list is never fetched; these names only fill the unused cloud dropdowns."""
+    """Starting names for the hosted dropdowns; the live list is fetched only when the user picks hosted mode."""
     return list(dict.fromkeys([NANO, SUPER, ULTRA, GENERATOR_MODEL, "nvidia/nemotron-3-super-120b-a12b",
                                "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning-30b-a3b"]))
 
@@ -305,7 +305,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 with gr.Row(equal_height=True):
                     with gr.Column(scale=1, min_width=200):
                         mode_selector = gr.Dropdown(
-                            choices=["💻 Local (Ollama)"],
+                            choices=["💻 Local (Ollama)", "🌐 Remote (NVIDIA API Endpoints)"],
                             value="💻 Local (Ollama)",
                             label="Mode",
                             interactive=True,
@@ -315,6 +315,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                             value="💻 **Current Mode: Local (Ollama), checked by Business Copilot**",
                             elem_classes=["mode-banner"],
                         )
+                        web_search_box = gr.Checkbox(value=False, visible=False, interactive=True,
+                                                     label="Search the web (Tavily): your question is sent to Tavily")
 
                 # Message box for user input
                 with gr.Row(equal_height=True):
@@ -583,7 +585,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                 with gr.Tabs(selected=(1 if LOCAL_LLM_ENABLED else 0)) as generator_tabs:
                                     generator_mode_banner = gr.Markdown(value="💻 **Using API Endpoint**", elem_classes=["mode-banner"])
                                     with gr.TabItem("API Endpoints", id=0) as generator_api:
-                                        model_generator = gr.Dropdown(model_list, 
+                                        model_generator = gr.Dropdown(model_list, allow_custom_value=True,
                                                                     value=GENERATOR_MODEL,
                                                                     label="Select a Model",
                                                                     elem_id="rag-inputs", 
@@ -1281,6 +1283,11 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 return (gr.update(value={"text": "", "files": []}), chat_history + [[label, reply]],
                         gr.update(), gr.update(value=None))
 
+            if files and len(rag_args) >= 3 and "Remote" in (rag_args[-3] or ""):
+                yield show("⚠ **Files, pictures and audio are never sent to the hosted service.** Nothing was sent. "
+                           "Switch Mode to Local to use them.")
+                return
+
             audio_exts = (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".aac", ".opus")
             pictures, audio, documents, prompts, problems = [], [], [], [], []
             for f in files:
@@ -1369,6 +1376,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                nim_retrieval_id,
                                nim_hallucination_id,
                                nim_answer_id,
+                               mode_selector,
+                               web_search_box,
                                chatbot], [msg, chatbot, actions, download_file]
         )
 
@@ -1404,6 +1413,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                nim_retrieval_id,
                                nim_hallucination_id,
                                nim_answer_id,
+                               mode_selector,
+                               web_search_box,
                                chatbot], [msg, chatbot, actions, download_file]
         )
 
@@ -1439,6 +1450,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                nim_retrieval_id,
                                nim_hallucination_id,
                                nim_answer_id,
+                               mode_selector,
+                               web_search_box,
                                chatbot], [msg, chatbot, actions, download_file]
         )
 
@@ -1474,6 +1487,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                nim_retrieval_id,
                                nim_hallucination_id,
                                nim_answer_id,
+                               mode_selector,
+                               web_search_box,
                                chatbot], [msg, chatbot, actions, download_file]
         )
         
@@ -1509,21 +1524,27 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                nim_retrieval_id,
                                nim_hallucination_id,
                                nim_answer_id,
+                               mode_selector,
+                               web_search_box,
                                chatbot], [msg, chatbot, actions, download_file]
         )
 
         # V1.7: Mode selector change handler
         def _switch_mode(selected_mode: str):
             is_remote = "Remote" in selected_mode
-            remote_model = "nvidia/nemotron-3-super-120b-a12b"
+            remote_model = "nvidia/nemotron-3.5-lightning-30b-a3b"
             local_router = LOCAL_LLM_MODEL
             local_generator = LOCAL_LLM_MODEL
+            live = hosted.models() if is_remote else []
+            chosen = remote_model if not live or remote_model in live else next(
+                (m for m in live if "nemotron" in m), live[0])
+            listed = gr.update(choices=live or model_list, value=chosen)
             if is_remote:
                 return (
                     False, False, False, False, False,
                     gr.update(value=remote_model),
                     gr.update(value=remote_model),
-                    gr.update(value=remote_model),
+                    listed,
                     gr.update(value=remote_model),
                     gr.update(value=remote_model),
                     gr.update(value=local_router),
@@ -1536,14 +1557,16 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                     gr.update(selected=0),
                     gr.update(selected=0),
                     gr.update(selected=0),
-                    gr.update(value="🌐 **Current Mode: Remote (NGC)**"),
+                    gr.update(value="🌐 **Current Mode: Remote (NVIDIA). What you type leaves this machine and answers "
+                                    "are NOT checked. Files and your library are never sent.**"),
+                    gr.update(visible=True),
                 )
             else:
                 return (
                     True, True, True, True, True,
                     gr.update(value=remote_model),
                     gr.update(value=remote_model),
-                    gr.update(value=remote_model),
+                    listed,
                     gr.update(value=remote_model),
                     gr.update(value=remote_model),
                     gr.update(value=local_router),
@@ -1556,7 +1579,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                     gr.update(selected=1),
                     gr.update(selected=1),
                     gr.update(selected=1),
-                    gr.update(value="💻 **Current Mode: Local (Ollama)**"),
+                    gr.update(value="💻 **Current Mode: Local (Ollama), checked by Business Copilot**"),
+                    gr.update(visible=False, value=False),
                 )
 
         mode_selector.change(
@@ -1568,8 +1592,13 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 nim_router_id, nim_retrieval_id, nim_generator_id, nim_hallucination_id, nim_answer_id,
                 router_tabs, retrieval_tabs, generator_tabs, hallucination_tabs, answer_tabs,
                 mode_banner,
+                web_search_box,
             ],
         )
+
+        # The Models tab's "API Endpoints" / "Self-Hosted" choice for the generator means the same thing as Mode.
+        generator_api.select(lambda: "🌐 Remote (NVIDIA API Endpoints)", [], [mode_selector])
+        generator_nim.select(lambda: "💻 Local (Ollama)", [], [mode_selector])
 
     page.queue()
     return page
@@ -1614,6 +1643,8 @@ def _stream_predict(
     nim_retrieval_id: str,
     nim_hallucination_id: str,
     nim_answer_id: str,
+    mode: str,
+    web_search: bool,
     chat_history: List[Tuple[str, str]],
     pictures=None,
     extra_notes=(),
@@ -1627,6 +1658,20 @@ def _stream_predict(
 
     if not valid_input(question):
         yield show("*** ERR: Unable to process query. Query cannot be empty. ***")
+        return
+    if "Remote" in (mode or ""):
+        print(f"[Query] Hosted mode: sending a question of {len(question)} characters to NVIDIA")
+        try:
+            yield show("⏳ Asking NVIDIA's hosted service...")
+            if pictures or extra_notes:
+                raise hosted.HostedError("Hosted mode takes typed text only. Nothing was sent.")
+            yield show(governed.safe_markdown(hosted.answer(model_generator, question, chat_history, bool(web_search))))
+        except hosted.HostedError as e:
+            print(f"[Query] ✗ {e}")
+            yield show("⚠ " + str(e))
+        except Exception as e:
+            traceback.print_exc()
+            yield show(f"⚠ The question could not be processed ({type(e).__name__}). No answer was produced.")
         return
     model = (nim_generator_id or "").strip() or LOCAL_LLM_MODEL
     print("\n[Query] ────────────────────────────────────────────")

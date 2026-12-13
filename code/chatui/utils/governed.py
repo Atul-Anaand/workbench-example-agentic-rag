@@ -12,7 +12,7 @@ import threading
 
 import requests
 
-from chatui.utils import database, readers, tables
+from chatui.utils import database, hosted, readers, tables
 
 GATEWAY = os.environ.get("BC_GATEWAY_URL", "http://host.docker.internal:8090").rstrip("/")
 OLLAMA = "http://%s:%s" % (os.environ.get("LOCAL_LLM_HOST", "host.docker.internal"), os.environ.get("LOCAL_LLM_PORT", "11434"))
@@ -122,6 +122,8 @@ def build_messages(question, history, documents, pictures):
     messages = []
     for turn in history or []:
         user, assistant = (list(turn) + [None, None])[:2]
+        if hosted.is_hosted_turn(assistant):
+            continue                                     # unchecked figures must not become a source
         if isinstance(user, str) and user.strip():
             messages.append({"role": "user", "content": user})
         if isinstance(assistant, str) and assistant.strip() and not assistant.startswith(("⏳", "⚠")):
