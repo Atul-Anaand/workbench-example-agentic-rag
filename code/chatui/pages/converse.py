@@ -295,12 +295,13 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         with gr.Row(equal_height=True):
 
             # Left Column will display the chatbot
-            with gr.Column(scale=16, min_width=350):
+            with gr.Column(scale=16, min_width=350, elem_id="wb-left"):
 
                 # Main chatbot panel. 
                 with gr.Row(equal_height=True):
                     with gr.Column(min_width=350):
-                        chatbot = gr.Chatbot(show_label=False, height=500, show_copy_button=True)
+                        chatbot = gr.Chatbot(show_label=False, height=520, show_copy_button=True, elem_id="wb-chat",
+                                             placeholder="## How can I help?\nAsk a question, or attach a file.")
 
                 # V1.7: Mode selector toggle
                 with gr.Row(equal_height=True):
@@ -309,6 +310,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                             choices=["💻 Local (Ollama)", "🌐 Remote (NVIDIA API Endpoints)"],
                             value="💻 Local (Ollama)",
                             label="Mode",
+                            show_label=False,
+                            container=False,
                             interactive=True,
                         )
                     with gr.Column(scale=3, min_width=300):
@@ -335,22 +338,22 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         )
 
                     with gr.Column(scale=1, min_width=150):
-                        _ = gr.ClearButton([msg, chatbot], value="Clear Chat History")
+                        _ = gr.ClearButton([msg, chatbot], value="Clear Chat History", size="sm", elem_id="wb-clear")
 
                 attached_files = gr.HTML(filetypes.panel(database.library()))
 
                 # Download Report Row
                 with gr.Row():
-                    download_file = gr.File(label="Download Latest Report", interactive=False)
+                    download_file = gr.File(label="Download Latest Report", interactive=False, elem_id="wb-download")
 
                 # Sample questions that users can click on to use
                 with gr.Row(equal_height=True):
-                    sample_query_1 = gr.Button("How do I add the GitHub integration using OAuth?", variant="secondary", size="sm", interactive=True)
-                    sample_query_2 = gr.Button("How do I fix an inaccessible remote Location?", variant="secondary", size="sm", interactive=True)
+                    sample_query_1 = gr.Button("How do I add the GitHub integration using OAuth?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
+                    sample_query_2 = gr.Button("How do I fix an inaccessible remote Location?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
                 
                 with gr.Row(equal_height=True):
-                    sample_query_3 = gr.Button("What are the NVIDIA-provided default base environments?", variant="secondary", size="sm", interactive=True)
-                    sample_query_4 = gr.Button("How do I create a support bundle for troubleshooting?", variant="secondary", size="sm", interactive=True)
+                    sample_query_3 = gr.Button("What are the NVIDIA-provided default base environments?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
+                    sample_query_4 = gr.Button("How do I create a support bundle for troubleshooting?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
             
             # Hidden column to be rendered when the user collapses all settings.
             with gr.Column(scale=1, min_width=100, visible=False) as hidden_settings_column:
