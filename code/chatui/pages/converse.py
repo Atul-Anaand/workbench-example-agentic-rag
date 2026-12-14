@@ -15,6 +15,7 @@
 
 ### This module contains the chatui gui for having a conversation. ###
 
+import html
 import functools
 from typing import Any, Dict, List, Tuple, Union
 
@@ -274,7 +275,12 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         # V1.7: Filter reasoning models out of Router/Grader dropdowns
     model_list_non_reasoning = [m for m in model_list if not is_reasoning_model(m)]
     with gr.Blocks(title="Agentic RAG: Enterprise Consultant", css=open("/project/code/chatui/static/style.css").read()) as page:
-        gr.Markdown(f"# {TITLE}")
+        colours = ("blue", "red", "yellow", "blue", "green", "red")
+        letters, n = [], 0
+        for c in TITLE:
+            letters.append(c if c == " " else '<span style="color:var(--g-%s)">%s</span>' % (colours[n % 6], html.escape(c)))
+            n += c != " "
+        gr.HTML('<h1 class="wb-word">%s</h1>' % "".join(letters))
 
         """ Keep state of which queries need to use NIMs vs API Endpoints. """
         
@@ -319,6 +325,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 with gr.Row(equal_height=True):
                     with gr.Column(scale=3, min_width=450):
                         msg = gr.MultimodalTextbox(
+                            elem_id="wb-msg",
                             show_label=False,
                             placeholder="Ask, or attach files, pictures, audio or a prompt (.md)...",
                             file_types=["image", "audio", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm"] + list(readers.SUPPORTED),
