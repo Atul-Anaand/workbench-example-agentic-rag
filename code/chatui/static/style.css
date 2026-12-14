@@ -120,3 +120,7 @@ textarea:focus, input[type="text"]:focus { border-color:var(--g-blue) !important
 #wb-left .mode-banner { opacity:.75; font-size:.85rem; }
 #wb-left .wb-chip { border:1px solid var(--cr-side) !important; box-shadow:none !important; font-weight:400 !important; }
 #wb-left .wb-chip:hover { background:var(--cr-side) !important; }
+
+/* the mode box: the whole choice must be readable, and the arrow must not sit on the text */
+#wb-mode input { padding-right:2.2rem !important; text-overflow:ellipsis; }
+#wb-mode .icon-wrap { right:.6rem; }

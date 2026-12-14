@@ -305,8 +305,9 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
 
                 # V1.7: Mode selector toggle
                 with gr.Row(equal_height=True):
-                    with gr.Column(scale=1, min_width=200):
+                    with gr.Column(scale=1, min_width=340):
                         mode_selector = gr.Dropdown(
+                            elem_id="wb-mode",
                             choices=["💻 Local (Ollama)", "🌐 Remote (NVIDIA API Endpoints)"],
                             value="💻 Local (Ollama)",
                             label="Mode",
