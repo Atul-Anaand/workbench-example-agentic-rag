@@ -303,6 +303,22 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         chatbot = gr.Chatbot(show_label=False, height=520, show_copy_button=True, elem_id="wb-chat",
                                              placeholder="## How can I help?\nAsk a question, or attach a file.")
 
+                # Message box for user input
+                with gr.Row(equal_height=True):
+                    with gr.Column(scale=3, min_width=450):
+                        msg = gr.MultimodalTextbox(
+                            elem_id="wb-msg",
+                            show_label=False,
+                            placeholder="Ask, or attach files, pictures, audio or a prompt (.md)...",
+                            file_types=["image", "audio", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm"] + list(readers.SUPPORTED),
+                            file_count="multiple",
+                            container=False,
+                            interactive=True,
+                        )
+
+                    with gr.Column(scale=1, min_width=150):
+                        _ = gr.ClearButton([msg, chatbot], value="Clear Chat History", size="sm", elem_id="wb-clear")
+
                 # V1.7: Mode selector toggle
                 with gr.Row(equal_height=True):
                     with gr.Column(scale=1, min_width=340):
@@ -325,22 +341,6 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         send_files_box = gr.Checkbox(value=False, visible=False, interactive=True,
                                                      label="Send the file(s) attached to THIS message to NVIDIA. They leave this machine and are not checked. Never tick this for customer files")
 
-                # Message box for user input
-                with gr.Row(equal_height=True):
-                    with gr.Column(scale=3, min_width=450):
-                        msg = gr.MultimodalTextbox(
-                            elem_id="wb-msg",
-                            show_label=False,
-                            placeholder="Ask, or attach files, pictures, audio or a prompt (.md)...",
-                            file_types=["image", "audio", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm"] + list(readers.SUPPORTED),
-                            file_count="multiple",
-                            container=False,
-                            interactive=True,
-                        )
-
-                    with gr.Column(scale=1, min_width=150):
-                        _ = gr.ClearButton([msg, chatbot], value="Clear Chat History", size="sm", elem_id="wb-clear")
-
                 attached_files = gr.HTML(filetypes.panel(database.library()))
 
                 # Download Report Row
@@ -361,7 +361,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 show_settings = gr.Button(value="< Expand", size="sm")
             
             # Right column to display all relevant settings
-            with gr.Column(scale=12, min_width=350) as settings_column:
+            with gr.Column(scale=12, min_width=350, elem_id="wb-right") as settings_column:
                 with gr.Tabs(selected=0) as settings_tabs:
 
                     with gr.TabItem("Quickstart", id=0) as instructions_tab:

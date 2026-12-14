@@ -124,3 +124,9 @@ textarea:focus, input[type="text"]:focus { border-color:var(--g-blue) !important
 /* the mode box: the whole choice must be readable, and the arrow must not sit on the text */
 #wb-mode input { padding-right:2.2rem !important; text-overflow:ellipsis; }
 #wb-mode .icon-wrap { right:.6rem; }
+
+/* the same four-colour outline as the message box, on the chat window and the right-hand panel */
+#wb-chat, #wb-right > .tabs { border:2px solid transparent !important; border-radius:1.5rem !important;
+  box-shadow:0 1px 8px rgba(32,33,36,.18) !important;
+  background:linear-gradient(var(--cr-base), var(--cr-base)) padding-box,
+    linear-gradient(100deg, var(--g-blue), var(--g-red) 35%, var(--g-yellow) 65%, var(--g-green)) border-box !important; }
