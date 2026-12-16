@@ -133,3 +133,9 @@ textarea:focus, input[type="text"]:focus { border-color:var(--g-blue) !important
 /* the panel's outline is on the whole column, so it reaches down with the page and grows with what is opened */
 #wb-right { align-self:stretch; padding:6px !important; }
 #wb-right > .tabs { border:none !important; box-shadow:none !important; background:transparent !important; }
+
+/* chat buttons only inside a chat, starters only on an empty one. Done in CSS: buttons in a row hidden from Python
+   did not send their clicks */
+#wb-inchat { display:none !important; }
+#wb-left:has(#wb-chat .message) #wb-inchat { display:flex !important; }
+#wb-left:has(#wb-chat .message) #wb-starters { display:none !important; }

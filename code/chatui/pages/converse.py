@@ -341,10 +341,10 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         send_files_box = gr.Checkbox(value=False, visible=False, interactive=True,
                                                      label="Send the file(s) attached to THIS message to NVIDIA. They leave this machine and are not checked. Never tick this for customer files")
 
-                with gr.Row(visible=False) as in_chat_row:
+                with gr.Row(elem_id="wb-inchat"):
                     external_btn = gr.Button("External answer", size="sm", elem_classes=["wb-chip"])
                     handover_btn = gr.Button("Summarise and hand over", size="sm", elem_classes=["wb-chip"])
-                with gr.Row(visible=True) as starter_row:
+                with gr.Row(elem_id="wb-starters"):
                     starters = [
                         (gr.Button("External opinion - paste an answer back with its ID", size="sm", elem_classes=["wb-chip"]),
                          "EXT-____-__-__: "),
@@ -1562,7 +1562,6 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         external_btn.click(_fill("EXT-____-__-__: "), [msg], [msg])
         for button, words in starters:
             button.click(_fill(words), [msg], [msg])
-        chatbot.change(lambda h: (gr.update(visible=bool(h)), gr.update(visible=not h)), [chatbot], [in_chat_row, starter_row])
 
         def _send_handover(*args):
             for out in _multimodal_router(*args):
