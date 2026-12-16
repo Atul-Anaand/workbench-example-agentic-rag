@@ -315,6 +315,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                             container=False,
                             interactive=True,
                         )
+                        attach_strip = gr.HTML("", elem_id="wb-attach")
 
                     with gr.Column(scale=1, min_width=150):
                         _ = gr.ClearButton([msg, chatbot], value="Clear Chat History", size="sm", elem_id="wb-clear")
@@ -1302,9 +1303,21 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                            "Nothing was sent. Tick it, or switch Mode to Local.")
                 return
 
+            def refuse(reply):                       # what was typed or attached stays in the box
+                return (gr.update(), chat_history + [[label, reply]], gr.update(), gr.update())
+
+            if files and governed.is_handover(text):
+                yield refuse("\u26a0 A handover is written from this chat only, so the attached file would not be used. "
+                             "Nothing was sent. Remove the file, or send it in a separate message first.")
+                return
+
             if governed.is_external(text):
                 if remote:
                     yield show("\u26a0 External answers work in Local mode only. Nothing was sent. Switch Mode to Local.")
+                    return
+                if files and governed.external_ids(text) > 1:
+                    yield refuse("\u26a0 An attached file can answer only one request, and this message quotes more than one "
+                                 "ID. Nothing was sent. Send one ID with its file at a time.")
                     return
                 attached = []
                 for f in files:                        # a file here is the answer itself: not added to the library
@@ -1354,7 +1367,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         problems.append(f"{os.path.basename(path)}: {str(exc)[:200]}")
                 documents = []
             if documents:
-                yield show("Reading your file(s)...")
+                yield show("\u23f3 Reading your file(s)...")
                 database.upload_files(documents)
                 problems += [f"{n}: {r}" for n, r in database.LOAD_FAILURES]
             if problems:
@@ -1366,7 +1379,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 if len(audio) > 1:
                     yield show("⚠ Send one audio file at a time. No answer was produced.")
                     return
-                yield show("Transcribing audio locally...")
+                yield show("\u23f3 Transcribing audio locally...")
                 transcript = _transcribe_audio_with_whisper(audio[0])
                 if transcript.startswith("[Audio transcription failed"):
                     yield show("⚠ " + transcript + " No answer was produced.")
@@ -1394,6 +1407,8 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         _my_build_stream = functools.partial(_stream_predict, client)
 
         page.load(_refresh_attached, None, attached_files)
+        msg.change(lambda v: filetypes.strip([f.get("path", "") if isinstance(f, dict) else str(f)
+                                             for f in ((v or {}).get("files") or [])]), [msg], [attach_strip], queue=False)
 
         def _fill(words):
             def fill(current):
@@ -1405,8 +1420,20 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         for button, words in starters:
             button.click(_fill(words), [msg], [msg])
 
+        def _send(*args):
+            history = args[-2] or []                 # the chat as it stood when this was sent
+            if history and governed.is_running(history[-1][1]):
+                gr.Warning("An answer is still being written. Wait for it to finish, then send again "
+                           "(or press Clear Chat History if it is stuck).")
+                yield (gr.update(),) * 4
+                return
+            first = True
+            for out in _multimodal_router(*args):    # clear the box once, not on every progress line
+                yield out if first else (gr.update(),) + tuple(out[1:])
+                first = False
+
         def _send_handover(*args):
-            for out in _multimodal_router(*args):
+            for out in _send(*args):
                 yield (gr.update(),) + tuple(out[1:])       # whatever is typed in the box stays there
 
         handover_btn.click(_send_handover, [gr.State({"text": governed.HANDOVER, "files": []})] + [model_generator,
@@ -1445,7 +1472,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                            [msg, chatbot, actions, download_file])
 
         sent = msg.submit(
-            _multimodal_router, [msg, 
+            _send, [msg, 
                                model_generator,
                                model_router,
                                model_retrieval,
@@ -1625,7 +1652,7 @@ def _stream_predict(
     if not valid_input(question):
         yield show("*** ERR: Unable to process query. Query cannot be empty. ***")
         return
-    if "Remote" in (mode or "") and (governed.is_external(question) or question == governed.HANDOVER):
+    if "Remote" in (mode or "") and (governed.is_external(question) or governed.is_handover(question)):
         yield show("\u26a0 External answers and handovers work in Local mode only. Nothing was sent. Switch Mode to Local.")
         return
     if "Remote" in (mode or ""):

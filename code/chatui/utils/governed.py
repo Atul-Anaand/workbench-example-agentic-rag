@@ -256,6 +256,20 @@ def with_computed_table(text, computed):
             % (head, "\n\n".join(blocks), text[at:]))
 
 
+def is_handover(question):
+    return str(question or "").lstrip().startswith("Summarise and hand over:")
+
+
+def external_ids(question):
+    """Request IDs that head a line, as the gateway splits a paste."""
+    return len(re.findall(r"(?im)^[ \t]*EXT-\d{4}-\d{2}-[A-Za-z0-9]{2}", question or ""))
+
+
+def is_running(reply):
+    """A reply still being written."""
+    return str(reply or "").startswith("\u23f3")
+
+
 def answer(model, question, history=None, pictures=None, extra_notes=(), answer_files=()):
     """The whole path for one question. Yields ('note', text) then ('answer', text). Raises GatewayError."""
     token()                                              # fail before doing minutes of work
@@ -263,7 +277,7 @@ def answer(model, question, history=None, pictures=None, extra_notes=(), answer_
         notes_live, computed, notes = [], [], []
         if is_external(question):                        # only what the user attached as the answer; nothing of ours
             documents, extra_notes, pictures = list(answer_files), (), None
-        elif question.lstrip().startswith("Summarise and hand over:"):    # the conversation only, no library files
+        elif is_handover(question):    # the conversation only, no library files
             documents = []
         else:
             paths = database.library()
