@@ -360,15 +360,6 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                 with gr.Row():
                     download_file = gr.File(label="Download Latest Report", interactive=False, elem_id="wb-download")
 
-                # Sample questions that users can click on to use
-                with gr.Row(equal_height=True):
-                    sample_query_1 = gr.Button("How do I add the GitHub integration using OAuth?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
-                    sample_query_2 = gr.Button("How do I fix an inaccessible remote Location?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
-                
-                with gr.Row(equal_height=True):
-                    sample_query_3 = gr.Button("What are the NVIDIA-provided default base environments?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
-                    sample_query_4 = gr.Button("How do I create a support bundle for troubleshooting?", variant="secondary", size="sm", interactive=True, elem_classes=["wb-chip"])
-            
             # Hidden column to be rendered when the user collapses all settings.
             with gr.Column(scale=1, min_width=100, visible=False) as hidden_settings_column:
                 show_settings = gr.Button(value="< Expand", size="sm")
@@ -393,7 +384,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                 ### Purpose: Generate and evaluate a generic response&nbsp;<ins>without</ins>&nbsp;RAG
 
                                 * Answers come from the local model through the Business Copilot checks (secret ``BC_GATEWAY_TOKEN``).
-                                * Select a sample query from the chatbot on the left-hand side of the window.
+                                * Type a question in the box on the left-hand side of the window and send it.
                                 * Wait for the response to generate and evaluate the relevance of the response.
                                 """,
                                 visible=True
@@ -416,7 +407,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                                 """
                                 ### Purpose: Generate and evaluate a generic response&nbsp;<ins>with</ins>&nbsp;added RAG context
 
-                                * Select the same sample query from Step 1.
+                                * Send the same question as in Step 1.
                                 * Wait for the response to generate and evaluate the relevance of the response.
                                 """,
                                 visible=False
@@ -1402,155 +1393,6 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
 
         _my_build_stream = functools.partial(_stream_predict, client)
 
-        # Submit a sample query
-        sample_query_1.click(
-            _my_build_stream, [sample_query_1, 
-                               model_generator,
-                               model_router,
-                               model_retrieval,
-                               model_hallucination,
-                               model_answer,
-                               prompt_generator,
-                               prompt_router,
-                               prompt_retrieval,
-                               prompt_hallucination,
-                               prompt_answer,
-                               router_use_nim,
-                               retrieval_use_nim,
-                               generator_use_nim,
-                               hallucination_use_nim,
-                               answer_use_nim,
-                               nim_generator_ip,
-                               nim_router_ip,
-                               nim_retrieval_ip,
-                               nim_hallucination_ip,
-                               nim_answer_ip,
-                               nim_generator_port,
-                               nim_router_port,
-                               nim_retrieval_port,
-                               nim_hallucination_port,
-                               nim_answer_port,
-                               nim_generator_id,
-                               nim_router_id,
-                               nim_retrieval_id,
-                               nim_hallucination_id,
-                               nim_answer_id,
-                               mode_selector,
-                               web_search_box,
-                               chatbot], [msg, chatbot, actions, download_file]
-        )
-
-        sample_query_2.click(
-            _my_build_stream, [sample_query_2, 
-                               model_generator,
-                               model_router,
-                               model_retrieval,
-                               model_hallucination,
-                               model_answer,
-                               prompt_generator,
-                               prompt_router,
-                               prompt_retrieval,
-                               prompt_hallucination,
-                               prompt_answer,
-                               router_use_nim,
-                               retrieval_use_nim,
-                               generator_use_nim,
-                               hallucination_use_nim,
-                               answer_use_nim,
-                               nim_generator_ip,
-                               nim_router_ip,
-                               nim_retrieval_ip,
-                               nim_hallucination_ip,
-                               nim_answer_ip,
-                               nim_generator_port,
-                               nim_router_port,
-                               nim_retrieval_port,
-                               nim_hallucination_port,
-                               nim_answer_port,
-                               nim_generator_id,
-                               nim_router_id,
-                               nim_retrieval_id,
-                               nim_hallucination_id,
-                               nim_answer_id,
-                               mode_selector,
-                               web_search_box,
-                               chatbot], [msg, chatbot, actions, download_file]
-        )
-
-        sample_query_3.click(
-            _my_build_stream, [sample_query_3, 
-                               model_generator,
-                               model_router,
-                               model_retrieval,
-                               model_hallucination,
-                               model_answer,
-                               prompt_generator,
-                               prompt_router,
-                               prompt_retrieval,
-                               prompt_hallucination,
-                               prompt_answer,
-                               router_use_nim,
-                               retrieval_use_nim,
-                               generator_use_nim,
-                               hallucination_use_nim,
-                               answer_use_nim,
-                               nim_generator_ip,
-                               nim_router_ip,
-                               nim_retrieval_ip,
-                               nim_hallucination_ip,
-                               nim_answer_ip,
-                               nim_generator_port,
-                               nim_router_port,
-                               nim_retrieval_port,
-                               nim_hallucination_port,
-                               nim_answer_port,
-                               nim_generator_id,
-                               nim_router_id,
-                               nim_retrieval_id,
-                               nim_hallucination_id,
-                               nim_answer_id,
-                               mode_selector,
-                               web_search_box,
-                               chatbot], [msg, chatbot, actions, download_file]
-        )
-
-        sample_query_4.click(
-            _my_build_stream, [sample_query_4, 
-                               model_generator,
-                               model_router,
-                               model_retrieval,
-                               model_hallucination,
-                               model_answer,
-                               prompt_generator,
-                               prompt_router,
-                               prompt_retrieval,
-                               prompt_hallucination,
-                               prompt_answer,
-                               router_use_nim,
-                               retrieval_use_nim,
-                               generator_use_nim,
-                               hallucination_use_nim,
-                               answer_use_nim,
-                               nim_generator_ip,
-                               nim_router_ip,
-                               nim_retrieval_ip,
-                               nim_hallucination_ip,
-                               nim_answer_ip,
-                               nim_generator_port,
-                               nim_router_port,
-                               nim_retrieval_port,
-                               nim_hallucination_port,
-                               nim_answer_port,
-                               nim_generator_id,
-                               nim_router_id,
-                               nim_retrieval_id,
-                               nim_hallucination_id,
-                               nim_answer_id,
-                               mode_selector,
-                               web_search_box,
-                               chatbot], [msg, chatbot, actions, download_file]
-        )
-        
         page.load(_refresh_attached, None, attached_files)
 
         def _fill(words):
