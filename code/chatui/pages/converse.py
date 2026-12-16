@@ -256,6 +256,31 @@ def _transcribe_audio_with_whisper(audio_path: str, language: str = "en") -> str
         return f"[Audio transcription failed: {e}]"
 
 
+# The message box draws every document as the same blank, unnamed tile. Each tile is given the icon and name from the line
+# under the box (same order). Pictures keep their own thumbnail. If the counts differ, the tiles are left as drawn.
+TILE_ICONS_JS = """() => {
+  const paint = () => {
+    const tiles = [...document.querySelectorAll('#wb-msg .thumbnail-item')];
+    const items = [...document.querySelectorAll('#wb-attach .prose > span, #wb-attach > div > span')];
+    tiles.forEach((tile, i) => {
+      const item = tiles.length === items.length ? items[i] : null;
+      const icon = item && !tile.querySelector('img') ? item.querySelector('img') : null;
+      const want = icon ? 'url("' + icon.src + '")' : '';
+      if ((tile.dataset.wbicon || '') === want) return;
+      tile.dataset.wbicon = want;
+      tile.style.backgroundImage = want;
+      tile.style.backgroundRepeat = 'no-repeat';
+      tile.style.backgroundPosition = 'center';
+      tile.style.backgroundSize = '30px';
+      tile.title = icon ? item.textContent.trim() : '';
+      [...tile.querySelectorAll('svg')].filter(s => !s.closest('.delete-button')).forEach(s => { s.style.visibility = icon ? 'hidden' : ''; });
+    });
+  };
+  new MutationObserver(paint).observe(document.body, {childList: true, subtree: true});
+  paint();
+}"""
+
+
 def build_page(client: chat_client.ChatClient) -> gr.Blocks:
     """
     Build the gradio page to be mounted in the frame.
@@ -1407,6 +1432,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         _my_build_stream = functools.partial(_stream_predict, client)
 
         page.load(_refresh_attached, None, attached_files)
+        page.load(None, None, None, js=TILE_ICONS_JS)
         msg.change(lambda v: filetypes.strip([f.get("path", "") if isinstance(f, dict) else str(f)
                                              for f in ((v or {}).get("files") or [])]), [msg], [attach_strip], queue=False)
 
