@@ -341,6 +341,19 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                         send_files_box = gr.Checkbox(value=False, visible=False, interactive=True,
                                                      label="Send the file(s) attached to THIS message to NVIDIA. They leave this machine and are not checked. Never tick this for customer files")
 
+                with gr.Row(visible=False) as in_chat_row:
+                    external_btn = gr.Button("External answer", size="sm", elem_classes=["wb-chip"])
+                    handover_btn = gr.Button("Summarise and hand over", size="sm", elem_classes=["wb-chip"])
+                with gr.Row(visible=True) as starter_row:
+                    starters = [
+                        (gr.Button("External opinion - paste an answer back with its ID", size="sm", elem_classes=["wb-chip"]),
+                         "EXT-____-__-__: "),
+                        (gr.Button("Build a chart - for a board slide or Power BI", size="sm", elem_classes=["wb-chip"]),
+                         "I want a chart. Ask me for the data, then draw it and give me the steps to build the same chart in Power BI."),
+                        (gr.Button("Draft a client email - from a few points", size="sm", elem_classes=["wb-chip"]),
+                         "I want to draft an email to a client. Ask me for the points, the tone and what I need them to do."),
+                    ]
+
                 attached_files = gr.HTML(filetypes.panel(database.library()))
 
                 # Download Report Row
@@ -1298,6 +1311,22 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                            "Nothing was sent. Tick it, or switch Mode to Local.")
                 return
 
+            if governed.is_external(text):
+                if remote:
+                    yield show("\u26a0 External answers work in Local mode only. Nothing was sent. Switch Mode to Local.")
+                    return
+                attached = []
+                for f in files:                        # a file here is the answer itself: not added to the library
+                    path = (f.get("path") or "") if isinstance(f, dict) else str(f)
+                    name = (f.get("orig_name") or f.get("name") or os.path.basename(path)) if isinstance(f, dict) else os.path.basename(path)
+                    try:
+                        attached.append((name, readers.read_text(path)))
+                    except Exception as exc:
+                        yield show("\u26a0 The attached answer could not be read (%s: %s). Nothing was sent." % (name, str(exc)[:200]))
+                        return
+                yield from _my_build_stream(text, *rag_args, answer_files=attached)
+                return
+
             audio_exts = (".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".aac", ".opus")
             pictures, audio, documents, prompts, problems = [], [], [], [], []
             for f in files:
@@ -1524,6 +1553,56 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         
         page.load(_refresh_attached, None, attached_files)
 
+        def _fill(words):
+            def fill(current):
+                busy = isinstance(current, dict) and ((current.get("text") or "").strip() or current.get("files"))
+                return gr.update() if busy else gr.update(value={"text": words, "files": []})
+            return fill
+
+        external_btn.click(_fill("EXT-____-__-__: "), [msg], [msg])
+        for button, words in starters:
+            button.click(_fill(words), [msg], [msg])
+        chatbot.change(lambda h: (gr.update(visible=bool(h)), gr.update(visible=not h)), [chatbot], [in_chat_row, starter_row])
+
+        def _send_handover(*args):
+            for out in _multimodal_router(*args):
+                yield (gr.update(),) + tuple(out[1:])       # whatever is typed in the box stays there
+
+        handover_btn.click(_send_handover, [gr.State({"text": governed.HANDOVER, "files": []})] + [model_generator,
+                               model_router,
+                               model_retrieval,
+                               model_hallucination,
+                               model_answer,
+                               prompt_generator,
+                               prompt_router,
+                               prompt_retrieval,
+                               prompt_hallucination,
+                               prompt_answer,
+                               router_use_nim,
+                               retrieval_use_nim,
+                               generator_use_nim,
+                               hallucination_use_nim,
+                               answer_use_nim,
+                               nim_generator_ip,
+                               nim_router_ip,
+                               nim_retrieval_ip,
+                               nim_hallucination_ip,
+                               nim_answer_ip,
+                               nim_generator_port,
+                               nim_router_port,
+                               nim_retrieval_port,
+                               nim_hallucination_port,
+                               nim_answer_port,
+                               nim_generator_id,
+                               nim_router_id,
+                               nim_retrieval_id,
+                               nim_hallucination_id,
+                               nim_answer_id,
+                               mode_selector,
+                               web_search_box,
+                               chatbot, gr.State(False)],
+                           [msg, chatbot, actions, download_file])
+
         sent = msg.submit(
             _multimodal_router, [msg, 
                                model_generator,
@@ -1692,6 +1771,7 @@ def _stream_predict(
     pictures=None,
     extra_notes=(),
     hosted_files=(),
+    answer_files=(),
 ) -> Any:
 
     """One question. The answer comes only from the Business Copilot gateway; any failure shows an error."""
@@ -1703,6 +1783,9 @@ def _stream_predict(
 
     if not valid_input(question):
         yield show("*** ERR: Unable to process query. Query cannot be empty. ***")
+        return
+    if "Remote" in (mode or "") and (governed.is_external(question) or question == governed.HANDOVER):
+        yield show("\u26a0 External answers and handovers work in Local mode only. Nothing was sent. Switch Mode to Local.")
         return
     if "Remote" in (mode or ""):
         print(f"[Query] Hosted mode: sending a question of {len(question)} characters to NVIDIA")
@@ -1743,7 +1826,7 @@ def _stream_predict(
         yield show("⏳ Working on it...")
         _step(started, "Local model %s; %d file(s) in context" % (model, len(database.library())))
         notes, reply = [], None
-        for kind, text in governed.answer(model, question, chat_history, pictures, extra_notes):
+        for kind, text in governed.answer(model, question, chat_history, pictures, extra_notes, answer_files):
             if kind == "note":
                 notes.append(text)
                 _step(started, text)

@@ -133,6 +133,29 @@ def gather(model, question, paths, choice, progress, computed=None):
     return documents, notes
 
 
+# The gateway looks for these first words. The handover text must reach it unchanged.
+HANDOVER = ("Summarise and hand over: write a handover document of this whole conversation for someone who has not read "
+            "it, under these headings: Summary; Decisions made; Open items; Next steps; Key figures and where each came "
+            "from. Use only what is in this conversation. Write \"none\" under a heading with nothing to report.")
+
+
+def is_external(question):
+    """A pasted external answer (External Support Protocol). It goes to the gateway with nothing of ours attached."""
+    return bool(re.match(r"\s*EXT-", question or "", re.I))
+
+
+def history_answer(assistant):
+    """An earlier answer as the gateway must see it again, or None for a progress line or an error message. A released
+    answer may start with our own warning; it still belongs to the chat (it can hold a request ID)."""
+    if not isinstance(assistant, str) or not assistant.strip() or assistant.startswith("\u23f3"):
+        return None
+    if not assistant.startswith("\u26a0"):
+        return assistant
+    head, sep, rest = assistant.partition("\n\n")
+    released = "**Trust receipt**" in rest or re.search(r"EXT-\d{4}-\d{2}-[A-Z0-9]{2}", rest)
+    return rest if sep and released else None
+
+
 def build_messages(question, history, documents, pictures):
     messages = []
     for turn in history or []:
@@ -141,8 +164,8 @@ def build_messages(question, history, documents, pictures):
             continue                                     # unchecked figures must not become a source
         if isinstance(user, str) and user.strip():
             messages.append({"role": "user", "content": user})
-        if isinstance(assistant, str) and assistant.strip() and not assistant.startswith(("⏳", "⚠")):
-            messages.append({"role": "assistant", "content": assistant})
+        if history_answer(assistant):
+            messages.append({"role": "assistant", "content": history_answer(assistant)})
     content = question
     if documents:
         content = "<context>\n%s\n</context>\n%s" % ("\n".join(_source(n, *d) for n, d in enumerate(documents, 1)), question)
@@ -233,15 +256,19 @@ def with_computed_table(text, computed):
             % (head, "\n\n".join(blocks), text[at:]))
 
 
-def answer(model, question, history=None, pictures=None, extra_notes=()):
+def answer(model, question, history=None, pictures=None, extra_notes=(), answer_files=()):
     """The whole path for one question. Yields ('note', text) then ('answer', text). Raises GatewayError."""
     token()                                              # fail before doing minutes of work
     with ONE_AT_A_TIME:
-        paths = database.library()
-        notes_live = []
-        choice = route(model, question, paths)
-        computed = []
-        documents, notes = gather(model, question, paths, choice, notes_live.append, computed)
+        notes_live, computed, notes = [], [], []
+        if is_external(question):                        # only what the user attached as the answer; nothing of ours
+            documents, extra_notes, pictures = list(answer_files), (), None
+        elif question.lstrip().startswith("Summarise and hand over:"):    # the conversation only, no library files
+            documents = []
+        else:
+            paths = database.library()
+            choice = route(model, question, paths)
+            documents, notes = gather(model, question, paths, choice, notes_live.append, computed)
         for note in notes_live:
             yield "note", note
         for kind, text in ask_gateway(model, build_messages(question, history, documents, pictures)):
