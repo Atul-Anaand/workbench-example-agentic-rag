@@ -281,6 +281,62 @@ TILE_ICONS_JS = """() => {
 }"""
 
 
+# Web-page paste into an EXT- line: see the comment inside.
+PASTE_JS = r'''() => {
+  // A research answer copied from a web page keeps its headings, tables and link addresses, as it does in Open WebUI.
+  // Only when the box already holds an EXT- line; every other paste is left to the browser.
+  const md = (node) => {
+    if (node.nodeType === 3) return node.textContent.replace(/\s+/g, ' ');
+    if (node.nodeType !== 1) return '';
+    const tag = node.tagName;
+    if (['SCRIPT', 'STYLE', 'BUTTON', 'SVG', 'NOSCRIPT', 'META', 'TITLE'].includes(tag)) return '';
+    if (tag === 'PRE') return '\n\n```\n' + node.textContent.replace(/\n+$/, '') + '\n```\n\n';
+    if (tag === 'TABLE') {
+      const rows = [...node.querySelectorAll('tr')].map(tr => [...tr.children].map(c => md(c).replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/').trim()));
+      if (!rows.length) return '';
+      const line = r => '| ' + r.join(' | ') + ' |';
+      return '\n\n' + [line(rows[0]), line(rows[0].map(() => '---'))].concat(rows.slice(1).map(line)).join('\n') + '\n\n';
+    }
+    const inner = [...node.childNodes].map(md).join('');
+    const t = inner.trim();
+    if (/^H[1-6]$/.test(tag)) return '\n\n' + '#'.repeat(+tag[1]) + ' ' + t + '\n\n';
+    if (tag === 'A') {
+      const url = node.getAttribute('href') || '';
+      if (!/^https?:/i.test(url)) return inner;
+      return !t || t === url ? url : t + ' (' + url + ')';
+    }
+    if ((tag === 'B' || tag === 'STRONG') && t && !t.includes('\n') && !/font-weight:\s*(normal|400)/i.test(node.getAttribute('style') || '')) return ' **' + t + '** ';
+    if (tag === 'LI') {
+      const list = node.parentElement;
+      const mark = list && list.tagName === 'OL' ? ([...list.children].indexOf(node) + 1) + '. ' : '- ';
+      return '\n' + mark + t.replace(/\n+/g, '\n  ');
+    }
+    if (tag === 'BR') return '\n';
+    if (tag === 'HR') return '\n\n---\n\n';
+    if (['P', 'DIV', 'UL', 'OL', 'BLOCKQUOTE', 'SECTION', 'ARTICLE'].includes(tag)) return '\n\n' + inner + '\n\n';
+    return inner;
+  };
+  document.addEventListener('paste', (e) => {
+    const box = e.target;
+    if (!box || !box.matches || !box.matches('#wb-msg textarea') || !/^\s*EXT-/i.test(box.value)) return;
+    const page = e.clipboardData && e.clipboardData.getData('text/html');
+    if (!page) return;
+    const body = new DOMParser().parseFromString(page, 'text/html').body;
+    if (!body.querySelector('table, a[href^="http"], h1, h2, h3, li')) return;
+    const text = md(body).replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+(?=[|#*])/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/ {2,}(?=\S)/g, ' ').trim();
+    if (!text) return;
+    e.preventDefault();
+    const head = box.value.slice(0, box.selectionStart), tail = box.value.slice(box.selectionEnd);
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    const lead = head && !head.endsWith('\n') ? '\n' : '';
+    set.call(box, head + lead + text + tail);
+    box.selectionStart = box.selectionEnd = (head + lead + text).length;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }, true);
+}
+'''
+
+
 def build_page(client: chat_client.ChatClient) -> gr.Blocks:
     """
     Build the gradio page to be mounted in the frame.
@@ -1433,6 +1489,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
 
         page.load(_refresh_attached, None, attached_files)
         page.load(None, None, None, js=TILE_ICONS_JS)
+        page.load(None, None, None, js=PASTE_JS)
         msg.change(lambda v: filetypes.strip([f.get("path", "") if isinstance(f, dict) else str(f)
                                              for f in ((v or {}).get("files") or [])]), [msg], [attach_strip], queue=False)
 
