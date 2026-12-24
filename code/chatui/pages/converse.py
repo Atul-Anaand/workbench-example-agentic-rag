@@ -428,8 +428,6 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
                     handover_btn = gr.Button("Summarise and hand over", size="sm", elem_classes=["wb-chip"])
                 with gr.Row(elem_id="wb-starters"):
                     starters = [
-                        (gr.Button("External opinion - paste an answer back with its ID", size="sm", elem_classes=["wb-chip"]),
-                         "EXT-____-__-__: "),
                         (gr.Button("Build a chart - for a board slide or Power BI", size="sm", elem_classes=["wb-chip"]),
                          "I want a chart. Ask me for the data, then draw it and give me the steps to build the same chart in Power BI."),
                         (gr.Button("Draft a client email - from a few points", size="sm", elem_classes=["wb-chip"]),
