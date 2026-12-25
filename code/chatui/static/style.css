@@ -34,7 +34,7 @@ body, .gradio-container {
 }
 .tab-nav button {
     font-weight: 500 !important;
-    color: #64748b !important;
+    color: var(--cr-muted) !important;
     border-radius: 8px !important;
 }
 .tab-nav button.selected {
@@ -58,14 +58,14 @@ button.primary:hover {
 button.secondary {
     border-radius: 8px !important;
     background: #ffffff !important;
-    border: 1px solid #cbd5e1 !important;
+    border: 1px solid var(--cr-line) !important;
     color: #334155 !important;
 }
 
 /* Input Box */
 textarea, input[type="text"] {
     border-radius: 8px !important;
-    border: 1px solid #cbd5e1 !important;
+    border: 1px solid var(--cr-line) !important;
     box-shadow: 0 1px 2px rgba(0,0,0,0.05) !important;
 }
 textarea:focus, input[type="text"]:focus {
@@ -82,8 +82,8 @@ textarea:focus, input[type="text"]:focus {
 
 /* Business Copilot look (Atul, 2026-12-14): four colours on a white page. Overrides the rules above. */
 :root { --g-blue:#4285F4; --g-red:#EA4335; --g-yellow:#FBBC04; --g-green:#34A853; --g-link:#1A73E8;
-  --cr-base:#FFFFFF; --cr-side:#F1F3F4; --cr-text:#202124; }
-.dark { --cr-base:#202124; --cr-side:#2A2B2F; --cr-text:#E8EAED; --g-link:#8AB4F8; }
+  --cr-base:#FFFFFF; --cr-side:#F1F3F4; --cr-text:#202124; --cr-muted:#64748b; --cr-line:#cbd5e1; }
+.dark { --cr-base:#202124; --cr-side:#2A2B2F; --cr-text:#E8EAED; --g-link:#8AB4F8; --cr-muted:#9AA0A6; --cr-line:#5F6368; }
 body, .gradio-container, .gradio-container button, .gradio-container input, .gradio-container textarea {
   font-family:"Segoe UI", system-ui, Roboto, sans-serif !important; }
 body, .gradio-container { background-color:var(--cr-base) !important; color:var(--cr-text); }
@@ -139,3 +139,19 @@ textarea:focus, input[type="text"]:focus { border-color:var(--g-blue) !important
 #wb-inchat { display:none !important; }
 #wb-left:has(#wb-chat .message) #wb-inchat { display:flex !important; }
 #wb-left:has(#wb-chat .message) #wb-starters { display:none !important; }
+
+/* Dark mode. Gradio's own colours (panels, inputs, tables) follow the same palette. */
+body.dark, body.dark .gradio-container {
+  --body-background-fill:var(--cr-base); --background-fill-primary:var(--cr-base); --background-fill-secondary:var(--cr-side);
+  --block-background-fill:var(--cr-side); --block-label-background-fill:var(--cr-side); --panel-background-fill:var(--cr-side);
+  --input-background-fill:var(--cr-side); --table-even-background-fill:var(--cr-base); --table-odd-background-fill:var(--cr-side);
+  --body-text-color:var(--cr-text); --body-text-color-subdued:var(--cr-muted); --block-label-text-color:var(--cr-text);
+  --block-title-text-color:var(--cr-text); --block-info-text-color:var(--cr-muted); --border-color-primary:var(--cr-line);
+  --link-text-color:var(--g-link); --link-text-color-hover:var(--g-link); --link-text-color-visited:var(--g-link);
+  color-scheme:dark; }
+body.dark .prose a { color:var(--g-link) !important; }
+#wb-theme { position:absolute; top:14px; right:18px; z-index:1000; width:40px; height:40px; padding:0; border-radius:50%;
+  display:flex; align-items:center; justify-content:center; cursor:pointer;
+  background:var(--cr-base); color:var(--cr-text); border:1px solid var(--cr-line); }
+#wb-theme:hover { background:var(--cr-side); }
+#wb-theme:focus-visible { outline:2px solid var(--g-blue); outline-offset:2px; }

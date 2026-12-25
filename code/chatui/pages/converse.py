@@ -281,6 +281,38 @@ TILE_ICONS_JS = """() => {
 }"""
 
 
+# Dark mode: one round button, top right. Light unless this screen has saved "dark" (localStorage "bc-theme").
+THEME_JS = r'''() => {
+  if (document.getElementById('wb-theme')) return;
+  const icon = (body) => '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + '</svg>';
+  const moon = icon('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>');
+  const sun = icon('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>');
+  let dark = false;
+  try { dark = localStorage.getItem('bc-theme') === 'dark'; } catch (e) {}
+  const button = document.createElement('button');
+  button.id = 'wb-theme';
+  button.type = 'button';
+  button.title = 'Dark mode';
+  button.setAttribute('aria-label', 'Dark mode');
+  const paint = () => {
+    document.body.classList.toggle('dark', dark);
+    button.setAttribute('aria-pressed', String(dark));
+    button.innerHTML = dark ? sun : moon;
+  };
+  button.addEventListener('click', () => {
+    dark = !dark;
+    try { localStorage.setItem('bc-theme', dark ? 'dark' : 'light'); } catch (e) {}
+    paint();
+  });
+  document.body.appendChild(button);
+  paint();
+  // Gradio sets the class from the computer's own theme, also when that changes later: the saved choice wins.
+  new MutationObserver(() => { if (document.body.classList.contains('dark') !== dark) paint(); })
+    .observe(document.body, {attributes: true, attributeFilter: ['class']});
+}
+'''
+
+
 # Web-page paste into an EXT- line: see the comment inside.
 PASTE_JS = r'''() => {
   // A research answer copied from a web page keeps its headings, tables and link addresses, as it does in Open WebUI.
@@ -1488,6 +1520,7 @@ def build_page(client: chat_client.ChatClient) -> gr.Blocks:
         page.load(_refresh_attached, None, attached_files)
         page.load(None, None, None, js=TILE_ICONS_JS)
         page.load(None, None, None, js=PASTE_JS)
+        page.load(None, None, None, js=THEME_JS)
         msg.change(lambda v: filetypes.strip([f.get("path", "") if isinstance(f, dict) else str(f)
                                              for f in ((v or {}).get("files") or [])]), [msg], [attach_strip], queue=False)
 
