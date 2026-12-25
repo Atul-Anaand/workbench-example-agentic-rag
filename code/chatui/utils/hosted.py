@@ -14,7 +14,8 @@ from urllib.parse import urlparse
 
 import requests
 
-from chatui.utils import airgap
+from chatui.prompts.prompts_nemotron import generator_rules
+from chatui.utils import airgap, sums
 
 NVIDIA = "https://integrate.api.nvidia.com/v1"
 TAVILY = "https://api.tavily.com/search"
@@ -25,6 +26,35 @@ OFFICIAL = ["rbi.org.in", "gov.in", "nic.in"]      # searched first: rates and r
 
 class HostedError(Exception):
     """Shown to the user as it is written."""
+
+
+class ModelGone(HostedError):
+    """NVIDIA answered 404 or 410: this model cannot be called, another one may."""
+
+
+# Tried in this order when the chosen model is gone. Only models that answered a live check on 2026-12-25.
+_SUPER, _LIGHT, _QWEN = ("nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b",
+                         "qwen/qwen4-35b-a3b")
+FALLBACKS = {"router": (_SUPER, _QWEN, _LIGHT), "retrieval": (_LIGHT, _QWEN, _SUPER), "generator": (_QWEN, _SUPER, _LIGHT),
+             "hallucination": (_QWEN, _SUPER, _LIGHT), "answer": (_QWEN, _SUPER, _LIGHT)}
+
+
+def with_fallback(role, models, call, swaps):
+    """call(model) with the role's model, then each alternative while the model is gone. The model that worked is written
+    back to models[role] and the switch is added to swaps."""
+    chosen = models[role]
+    order = [chosen] + [m for m in FALLBACKS[role] if m != chosen]
+    for m in order:
+        try:
+            out = call(m)
+        except ModelGone:
+            if m == order[-1]:
+                raise
+            continue
+        if m != chosen:
+            models[role] = m
+            swaps.append("%s: %s is not available, %s was used" % (role.capitalize(), chosen.split("/")[-1], m.split("/")[-1]))
+        return out
 
 
 def is_hosted_turn(assistant):
@@ -49,7 +79,7 @@ def _call(method, url, what, **kwargs):
         raise HostedError("%s refused the API key (error %d). Create a new key and replace the secret in AI Workbench. "
                           "No answer was produced." % (what, r.status_code))
     if r.status_code in (404, 410):
-        raise HostedError("%s no longer offers this model (error %d). Pick another under Models > Generator > API "
+        raise ModelGone("%s no longer offers this model (error %d). Pick another under Models > Generator > API "
                           "Endpoints. No answer was produced." % (what, r.status_code))
     if r.status_code != 200:
         raise HostedError("%s returned error %d. No answer was produced." % (what, r.status_code))
@@ -74,7 +104,7 @@ def _thinking_off(model):
     mid = model.lower()
     if "deepseek" in mid:
         return {"reasoning_effort": "none"}
-    if "nemotron" in mid:
+    if "nemotron" in mid or "qwen" in mid:
         return {"chat_template_kwargs": {"enable_thinking": False}}
     return {}
 
@@ -98,6 +128,8 @@ def _grade(model, prompt, key="score"):
     """One word from a grader's JSON, or None if it could not be had. A grader never counts as passed by default."""
     try:
         text, _ = _chat(model, [{"role": "user", "content": prompt}], 300, 0)
+    except ModelGone:
+        raise                                        # the caller tries an alternative
     except HostedError as exc:
         print("[Grader] %s failed: %s" % (model, exc))
         return None
@@ -130,9 +162,22 @@ def dated(question, today=None):
     return "%s %s" % (question[:380], (today or datetime.date.today()).strftime("%B %Y"))
 
 
+_AMOUNT = re.compile(r"(?<![\w.\-/])(?:(?:\u20b9|Rs\.?|INR|USD|\$|\u20ac)\s?)?\d[\d,]*(?:\.\d+)?%?(?!\w)")
+_NAMES_A_RULE = re.compile(r"(?i)\b(?:section|rule|hsn|sac|chapter|notification|clause|schedule|article|iso|is|fy|no\.?)\s*$")
+
+
+def search_words(question):
+    """The question without the user's own figures. Years and numbers that name a rule or code stay."""
+    def keep(m):
+        if re.fullmatch(r"(19|20)\d\d", m.group(0)) or _NAMES_A_RULE.search(m.string[:m.start()]):
+            return m.group(0)
+        return ""
+    return re.sub(r"[ \t]{2,}", " ", _AMOUNT.sub(keep, question)).strip()
+
+
 def _search(question):
     """Official sites first, then the open web; no page twice."""
-    question = dated(question)
+    question = dated(search_words(question))
     try:
         first = [r for r in _tavily(question, max_results=3, include_domains=OFFICIAL) if is_official(r[0])]
     except HostedError as exc:
@@ -174,7 +219,15 @@ def run(question, models, prompts, history=None, web=False, files=()):
             body = assistant.split("\n\n", 1)[-1].split("\n\n---\n", 1)[0]
             past += [{"role": "user", "content": user}, {"role": "assistant", "content": body}]
     past = past[-2 * HISTORY_TURNS:]
-    trail, results = [], []
+    trail, results, swaps = [], [], []
+    models = dict(models)                            # a fallback must not change the caller's choice
+
+    def grade(role, prompt, *key):
+        try:
+            return with_fallback(role, models, lambda m: _grade(m, prompt, *key), swaps)
+        except ModelGone as exc:
+            print("[Grader] no model available for %s: %s" % (role, exc))
+            return None
 
     def note(role, text):
         trail.append("%s (%s): %s" % (role, models[role.split()[0].lower()].split("/")[-1], text))
@@ -187,7 +240,7 @@ def run(question, models, prompts, history=None, web=False, files=()):
             yield note("Router", "the web search found nothing")
             return
         yield "note", "Retrieval Grader is reading %d pages" % len(found)
-        grades = [_grade(models["retrieval"], _fill(prompts["retrieval"], document=text, question=question))
+        grades = [grade("retrieval", _fill(prompts["retrieval"], document=text, question=question))
                   for _, text in found]
         kept = [r for r, g in zip(found, grades) if g != "no"]       # only a clear "no" drops a page
         unread = sum(1 for g in grades if g not in ("yes", "no"))
@@ -201,7 +254,7 @@ def run(question, models, prompts, history=None, web=False, files=()):
 
     if web:
         yield "note", "Router is deciding"
-        choice = _grade(models["router"], _fill(prompts["router"], question=question[:2000]), "datasource")
+        choice = grade("router", _fill(prompts["router"], question=question[:2000]), "datasource")
         if choice == "model":
             yield note("Router", "no web search needed")
         else:
@@ -218,36 +271,48 @@ def run(question, models, prompts, history=None, web=False, files=()):
             content = "Today's date is %s.\n\n%s" % (datetime.date.today().isoformat(),
                                                       _fill(prompts["generator"], context=_pages(results), question=question))
         yield "note", "Generator is writing%s" % (" again" if attempt == 2 else "")
-        text, cut = _chat(models["generator"], past + [{"role": "user", "content": content + again}], 4096, 0.2)
-        grounded = None
-        if results or files_block:
-            yield "note", "Hallucination Grader is comparing the answer with the %s" % ("pages" if results else "files")
-            grounded = _grade(models["hallucination"], _fill(prompts["hallucination"],
-                                                             documents=_pages(results) if results else files_block, generation=text))
+        asked_of = [{"role": "system", "content": generator_rules}] + past + [{"role": "user", "content": content + again}]
+        text, cut = with_fallback("generator", models, lambda m: _chat(m, asked_of, 4096, 0.2), swaps)
+        against = "the pages" if results else "the files" if files_block else "your question"
+        yield "note", "Hallucination Grader is comparing the answer with %s" % against
+        asked = [m["content"] for m in past if m["role"] == "user"] + [question]
+        facts = "\n\n".join(filter(None, ["Questions:\n" + "\n".join(asked), files_block, _pages(results)]))
+        grounded = grade("hallucination", _fill(prompts["hallucination"], documents=facts, generation=text))
+        added, wrong = sums.check(text)                  # code, not a model
         yield "note", "Answer Grader is checking the question was answered"
-        useful = _grade(models["answer"], _fill(prompts["answer"], question=question, generation=text))
-        if attempt == 2 or (grounded != "no" and useful != "no"):
+        useful = grade("answer", _fill(prompts["answer"], question=question, generation=text))
+        if attempt == 2 or (grounded != "no" and useful != "no" and not wrong):
             break
-        yield note("Answer Grader" if useful == "no" else "Hallucination Grader", "failed the first attempt; trying once more")
-        again = ("\n\nAn earlier attempt %s. Correct that." %
-                 ("did not answer the question" if useful == "no" else "contradicted the web pages"))
+        if useful == "no" or grounded == "no":
+            yield note("Answer Grader" if useful == "no" else "Hallucination Grader", "failed the first attempt; trying once more")
+        else:
+            yield "note", "A sum does not recalculate; trying once more"
+        faults = ((["did not answer the question"] if useful == "no" else [])
+                  + (["stated something the supplied material does not support"] if grounded == "no" else [])
+                  + (["had wrong sums: " + "; ".join(wrong)] if wrong else []))
+        again = "\n\nAn earlier attempt %s. Correct that." % " and ".join(faults)
         if useful == "no" and web and not results:
             yield from look_up()
 
     words = {"yes": "passed", "no": "FAILED", None: "could not run"}
-    if results or files_block:
-        note("Hallucination Grader", words.get(grounded, "gave no clear verdict"))
-    else:
-        trail.append("Hallucination Grader: nothing to compare with (no web pages)")
+    note("Hallucination Grader", words.get(grounded, "gave no clear verdict"))
     note("Answer Grader", words.get(useful, "gave no clear verdict"))
 
     label = "%s (%s)%s. Your question%s left this machine.**" % (LABEL, models["generator"], " with Tavily web search" if results else "",
                                                              " and %d file(s)" % len(files) if files else "")
     if grounded == "no" or useful == "no":
         text = "⚠ **A grader still rejected this answer after a second attempt. Do not rely on it.**\n\n" + text
+    elif grounded not in ("yes", "no") or useful not in ("yes", "no"):
+        text = "\u26a0 **A grader could not run, so this answer had less checking than usual.**\n\n" + text
+    if wrong:
+        text = ("\u26a0 **These sums do not recalculate (checked by code): %s. Do not use them.**\n\n" % "; ".join(wrong)) + text
     if cut:
         text += "\n\n_The answer was cut off at the length limit._"
     footer = "**What each role did (model opinions, not Business Copilot checks):**\n" + "\n".join("- " + t for t in trail)
+    footer += "\n\n**Sum check (by code, not a model):** " + (
+        "%d sum(s) recalculated, %d wrong." % (added, len(wrong)) if added else "no written sum could be read.")
+    if swaps:
+        footer += "\n\n**Models switched:**\n" + "\n".join("- " + x for x in dict.fromkeys(swaps))
     if files:
         footer += "\n\n**Files whose text was sent to NVIDIA:** " + ", ".join(n for n, _ in files)
     if results:

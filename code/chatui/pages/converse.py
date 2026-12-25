@@ -87,9 +87,9 @@ if LOCAL_LLM_MODEL not in LOCAL_MODELS:
 # Hosted role models, chosen by test on 2026-12-13 (test_hosted_lineup.py). NVIDIA retires models; a 410 error means
 # pick another. step-5-preview was dropped: it failed 2 of 3 long answers.
 NANO = "nvidia/nemotron-3.5-lightning-30b-a3b"      # retrieval grader: fast
-SUPER = "nvidia/nemotron-3.5-super-vl-120b-a12b"    # router, generator
-ULTRA = "nvidia/nemotron-3-ultra-550b-a55b"         # both answer graders: not the model that wrote
-ROUTER_MODEL, GENERATOR_MODEL, GRADER_MODEL = SUPER, SUPER, ULTRA
+SUPER = "nvidia/nemotron-3.5-super-vl-120b-a12b"    # router
+QWEN = "qwen/qwen4-35b-a3b"                        # generator and both answer graders
+ROUTER_MODEL, GENERATOR_MODEL, GRADER_MODEL = SUPER, QWEN, QWEN
 
 # check if the internal API is set
 INTERNAL_API = os.getenv('INTERNAL_API', 'no')
@@ -219,7 +219,7 @@ sys.stdout = logger.Logger("/project/code/output.log")
 # V1.6: Fetch available chat models from NGC API at runtime
 def fetch_ngc_models() -> list:
     """Starting names for the hosted dropdowns; the live list is fetched only when the user picks hosted mode."""
-    return [NANO, SUPER, ULTRA]
+    return [NANO, SUPER, QWEN]
 
 # V1.7: Detect reasoning models that break JSON parsers
 REASONING_KEYWORDS = ["reasoning", "omni", "deepseek-r1", "-think"]
