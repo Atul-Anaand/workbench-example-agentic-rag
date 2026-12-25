@@ -256,6 +256,17 @@ def with_computed_table(text, computed):
             % (head, "\n\n".join(blocks), text[at:]))
 
 
+_FILE_ASK = re.compile(r"^\W*(?:(?:can|could) you |please |now |and )?(?:(?:give|send) me |download |save |export |convert |make |i (?:want|need) )?"
+                       r"(?:(?:this|that|it|the answer) )?(?:(?:as|in|into|to) )?(?:(?:a|an) )?"
+                       r"(?:word|pdf|excel|powerpoint|pptx|csv|zip|html|markdown|eml|text)(?: (?:file|document|copy|draft))?(?: please)?\W*$", re.I)
+
+
+def is_file_request(question):
+    """"Give me that as PowerPoint": the gateway makes the file from the answer already in the chat, so no library file
+    is read and no router call is made. Strict on purpose: anything more than the request takes the usual path."""
+    return bool(_FILE_ASK.match(str(question or "")))
+
+
 def is_handover(question):
     return str(question or "").lstrip().startswith("Summarise and hand over:")
 
@@ -277,7 +288,7 @@ def answer(model, question, history=None, pictures=None, extra_notes=(), answer_
         notes_live, computed, notes = [], [], []
         if is_external(question):                        # only what the user attached as the answer; nothing of ours
             documents, extra_notes, pictures = list(answer_files), (), None
-        elif is_handover(question):    # the conversation only, no library files
+        elif is_handover(question) or (history and is_file_request(question)):    # the conversation only, no library files
             documents = []
         else:
             paths = database.library()

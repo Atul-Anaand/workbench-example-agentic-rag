@@ -348,6 +348,23 @@ PASTE_JS = r'''() => {
     if (['P', 'DIV', 'UL', 'OL', 'BLOCKQUOTE', 'SECTION', 'ARTICLE'].includes(tag)) return '\n\n' + inner + '\n\n';
     return inner;
   };
+  // Cells copied from a spreadsheet arrive as text AND as a picture of the cells. Keep the text (the exact figures, tabs
+  // kept) and drop the picture, which would otherwise be attached and read by the model.
+  document.addEventListener('paste', (e) => {
+    const box = e.target, data = e.clipboardData;
+    if (!box || !box.matches || !box.matches('#wb-msg textarea') || !data) return;
+    const text = data.getData('text/plain').replace(/\r/g, '').replace(/\n+$/, '');
+    const picture = [...data.items].some(i => i.kind === 'file' && i.type.startsWith('image/'));
+    if (!picture || !/^[^\n]*\t[^\n]*\n[^\n]*\t/m.test(text)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const head = box.value.slice(0, box.selectionStart), tail = box.value.slice(box.selectionEnd);
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    const lead = head && !head.endsWith('\n') ? '\n' : '';
+    set.call(box, head + lead + text + tail);
+    box.selectionStart = box.selectionEnd = (head + lead + text).length;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }, true);
   document.addEventListener('paste', (e) => {
     const box = e.target;
     if (!box || !box.matches || !box.matches('#wb-msg textarea') || !/^\s*EXT-/i.test(box.value)) return;
@@ -1815,19 +1832,9 @@ def _stream_predict(
                 yield show("⏳ " + text, gr.update(value={"stages": notes}))
             else:
                 reply = text
-        report_path = None
-        try:                                     # a copy of exactly what was released
-            import datetime
-            os.makedirs("/tmp/gradio", exist_ok=True)
-            report_path = f"/tmp/gradio/{datetime.datetime.now():%Y%m%d_%H%M%S}_Report.md"
-            with open(report_path, "w", encoding="utf-8") as f:
-                f.write(reply)
-        except OSError as e:
-            print(f"[Output] ✗ Could not save the report: {e}")
-            report_path = None
         _step(started, "Trust receipt: " + ("present" if "Trust receipt" in reply else "none"))
         print("[Query] ✓ Checked answer delivered")
-        yield show(reply, report=report_path)
+        yield show(reply)
     except governed.GatewayError as e:
         print(f"[Query] ✗ {e}")
         yield show("⚠ " + str(e))
