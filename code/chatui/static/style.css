@@ -83,7 +83,7 @@ textarea:focus, input[type="text"]:focus {
 /* Business Copilot look (Atul, 2026-12-14): four colours on a white page. Overrides the rules above. */
 :root { --g-blue:#4285F4; --g-red:#EA4335; --g-yellow:#FBBC04; --g-green:#34A853; --g-link:#1A73E8;
   --cr-base:#FFFFFF; --cr-side:#F1F3F4; --cr-text:#202124; --cr-muted:#64748b; --cr-line:#cbd5e1; }
-.dark { --cr-base:#202124; --cr-side:#2A2B2F; --cr-text:#E8EAED; --g-link:#8AB4F8; --cr-muted:#9AA0A6; --cr-line:#5F6368; }
+.dark { --cr-base:#202124; --cr-side:#2A2B2F; --cr-text:#E8EAED; --g-link:#8AB4F8; --cr-muted:#9AA0A6; --cr-line:#5F6368; --cr-chip:#5F6368; }
 body, .gradio-container, .gradio-container button, .gradio-container input, .gradio-container textarea {
   font-family:"Segoe UI", system-ui, Roboto, sans-serif !important; }
 body, .gradio-container { background-color:var(--cr-base) !important; color:var(--cr-text); }
@@ -118,7 +118,7 @@ textarea:focus, input[type="text"]:focus { border-color:var(--g-blue) !important
 #wb-clear { border-radius:999px !important; align-self:center; }
 #wb-download:has(.empty) { display:none !important; }
 #wb-left .mode-banner { opacity:.75; font-size:.85rem; }
-#wb-left .wb-chip { border:1px solid var(--cr-side) !important; box-shadow:none !important; font-weight:400 !important; }
+#wb-left .wb-chip { border:1px solid var(--cr-chip, var(--cr-side)) !important; box-shadow:none !important; font-weight:400 !important; }
 #wb-left .wb-chip:hover { background:var(--cr-side) !important; }
 
 /* the mode box: the whole choice must be readable, and the arrow must not sit on the text */

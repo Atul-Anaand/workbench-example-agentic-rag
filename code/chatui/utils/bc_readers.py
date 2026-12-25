@@ -3,6 +3,7 @@
 
 Old Office files (.doc .ppt), open formats (.odt .ods .odp), Outlook mail (.msg) and .zip. Rule: a file that cannot be
 read raises an error the user sees. It is never passed on as raw bytes."""
+import datetime
 import email
 import html
 import io
@@ -36,6 +37,26 @@ def _ole(path):
     if not olefile.isOleFile(path):
         raise ValueError("this is not a real Office file of its type")
     return olefile.OleFileIO(path)
+
+
+def _msg_date(ole):
+    """When an Outlook mail was sent (else received), from its fixed-size properties; "" when it holds neither (a draft)."""
+    name = "__properties_version1.0"
+    if not ole.exists(name):
+        return ""
+    raw = ole.openstream(name).read()
+    times = {}
+    for at in range(32, len(raw) - 15, 16):            # 32-byte header, then 16-byte entries: tag, flags, value
+        tag, _, value = struct.unpack_from("<IIQ", raw, at)
+        times[tag] = value
+    for tag, label in ((0x00390040, "Date"), (0x0E060040, "Received")):
+        if times.get(tag):                             # 100-nanosecond steps since 1601, UTC
+            try:
+                when = datetime.datetime(1601, 1, 1) + datetime.timedelta(microseconds=times[tag] // 10)
+            except OverflowError:
+                continue
+            return "%s: %s UTC" % (label, when.strftime("%d %b %Y %H:%M"))
+    return ""
 
 
 def read_doc(path):
@@ -266,6 +287,7 @@ class Reader:
                 raw = ole.openstream("__substg1.0_10130102").read().decode("utf-8", "replace") if ole.exists("__substg1.0_10130102") else get("", "1013")
                 body = _html_text(raw)
             out = ["Subject: " + get("", "0037"), "From: " + get("", "0C1A"), "To: " + get("", "0E04"), "", body]
+            date = _msg_date(ole)
             folders = sorted({e[0] for e in ole.listdir() if e[0].startswith("__attach")})
             for folder in folders:
                 name = get(folder + "/", "3707") or get(folder + "/", "3704") or "attachment"
@@ -278,6 +300,8 @@ class Reader:
                     out.append("NOT READ, attached to the email: %s (%s)" % (name, str(exc)[:80]))
         if not "".join(out[4:]).strip():
             raise ValueError("no text was found in this email")
+        if date:
+            out.insert(3, date)
         return "\n".join(out)
 
     def _eml(self):
