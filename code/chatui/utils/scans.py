@@ -148,14 +148,15 @@ def _same_value(value, rest, labels):
 
 
 def field_differences(reading, fields):
-    """(fields compared, [differences]). reading: the second reader's page text. fields: 'label: value' lines."""
-    pairs = []
-    rows = []
+    """(fields compared, [differences], table fields, [(label, value, status)] in the order read).
+    reading: the second reader's page text. fields: 'label: value' lines."""
+    pairs, listed = [], []
+    split = []
     for line in fields.split("\n"):
         # a model may still write table rows as "Particulars: item Status: NA"
         row = re.findall(r"Particulars:\s*(.*?)\s+Status:\s*(.*?)(?=\s+Particulars:|$)", line)
-        rows += ["%s: %s" % r for r in row] if row else [line]
-    for line in rows:
+        split += ["%s: %s" % r for r in row] if row else [line]
+    for index, line in enumerate(split):
         line = line.strip().strip("-*| ")
         label, sep, value = line.partition(":")
         # a question is often written with its answer after it and no colon
@@ -164,11 +165,13 @@ def field_differences(reading, fields):
             label, sep, value = asked.group(1), ":", asked.group(2)
         label, value = label.strip(" *"), value.strip(" *|")
         if sep and re.search(r"[A-Za-z]{2}", label) and not re.match(r"(?i)(particulars|status)$|.*\bDEPT\b", label):
-            pairs.append((label, "" if value.upper() in ("BLANK", "") else value))
-    labels = [t for t in (_tokens(a) for a, _ in pairs) if t]
+            pairs.append((index, label, "" if value.upper() in ("BLANK", "") else value))
+        elif sep and label and not re.match(r"(?i)(particulars|status)$|.*\bDEPT\b", label):
+            listed.append((index, label, value, "not cross-checked"))
+    labels = [t for t in (_tokens(a) for _, a, _ in pairs) if t]
     lines = reading.split("\n")
     used, differ, tabled = [], [], 0
-    for label, value in sorted(pairs, key=lambda p: -len(p[0])):          # longest label claims its place first
+    for index, label, value in sorted(pairs, key=lambda p: -len(p[1])):          # longest label claims its place first
         words = re.findall(r"[A-Za-z0-9]+", label)
         pattern = re.compile(r"(?i)(?<![A-Za-z])" + r"[^A-Za-z0-9]*".join(map(re.escape, words)) + r"(?![A-Za-z])")
         hit = next(((n, m) for n, line in enumerate(lines) for m in pattern.finditer(line)
@@ -176,18 +179,23 @@ def field_differences(reading, fields):
         shown = lambda v: "'%s'" % v if v else "blank"
         if not hit:
             differ.append("%s: one reader has %s, the other does not show this label" % (label, shown(value)))
+            listed.append((index, label, value, "UNCONFIRMED: the page reading does not show this label"))
             continue
         n, m = hit
         used.append((n, m.start(), m.end()))
         if lines[n].lstrip().startswith("|") or "<td" in lines[n]:
             tabled += 1                              # a table row is not a form field: cells are not compared here
+            listed.append((index, label, value, "table, not cross-checked"))
             continue
         rest = re.sub(r"^[\s:?.=_|*)\]]+", "", lines[n][m.end():]).strip()   # drops a question's "?", keeps a minus sign
         if not rest and value:                       # the value may sit on the next line
             rest = next((x.strip() for x in lines[n + 1:n + 3] if x.strip()), "")
         if not _same_value(value, rest, labels):
             differ.append("%s: %s or %s" % (label, shown(rest[:90]), shown(value)))
-    return len(pairs) - tabled, differ, tabled
+            listed.append((index, label, value, "UNCONFIRMED: the page reading has %s" % shown(rest[:90])))
+        else:
+            listed.append((index, label, value, "two readers agree"))
+    return len(pairs) - tabled, differ, tabled, [row[1:] for row in sorted(listed)]
 
 
 def check_fields(scanned, third=None):
@@ -196,13 +204,13 @@ def check_fields(scanned, third=None):
     out = []
     for count, (body, png) in enumerate(scanned):
         head, _, text = body.partition("\n")
-        extra = ""
+        extra, listed = "", []
         if count >= MAX_FIELD_PAGES:
             extra = "Fields on this page were not cross-checked (over %d scanned pages)" % MAX_FIELD_PAGES
         else:
             try:
                 reading = (third or model_fields)(png)
-                compared, differ, tabled = field_differences(text.split("\n\n[Lines only the first reader")[0], reading)
+                compared, differ, tabled, listed = field_differences(text.split("\n\n[Lines only the first reader")[0], reading)
                 if differ:
                     extra = ("Treat these fields as UNCONFIRMED and check them against the page: " + "; ".join(differ[:12])
                              + (" (and %d more)" % (len(differ) - 12) if len(differ) > 12 else ""))
@@ -213,9 +221,11 @@ def check_fields(scanned, third=None):
             except Exception as exc:
                 print("[OCR] field check failed: %s" % type(exc).__name__)
                 extra = "Fields on this page were not cross-checked, so check each value against its label"
-        if "UNCONFIRMED" in extra:
-            # the answering model gets both readings, so it can see which value this one puts against which label
-            text += "\n\n[Field-by-field reading of this page by another reader, not checked:]\n" + reading.strip()
+        if listed:
+            # one line a field, in the shape the gateway lists from (field_listing_v1_0); the status shows both readings
+            clean = lambda v: " ".join(v.split()).replace("||", "/")
+            text += "\n\n[Field-by-field reading of this page:]\n" + "\n".join(
+                "%s: %s || %s" % (clean(a), clean(v) or "BLANK", clean(c)) for a, v, c in listed) + "\n[End of field reading]"
         if extra:
             extra = extra.replace("[", "(").replace("]", ")").replace("\n", " ")
             if "UNCONFIRMED" in extra or "cross-checked" in extra:
