@@ -11,7 +11,7 @@ import tempfile
 
 from langchain_core.documents import Document
 
-from chatui.utils import bc_readers
+from chatui.utils import bc_readers, scans
 
 EXCEL = (".xlsx", ".xls", ".xlsm", ".xlsb")
 TEXT = (".txt", ".md", ".csv", ".json")
@@ -88,33 +88,53 @@ def pptx_text(path):
     return "\n".join(out)
 
 
-def _ocr_page(path, page):
+def _page_png(path, page):
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["pdftoppm", "-r", "200", "-png", "-f", str(page), "-l", str(page), path,
                         os.path.join(tmp, "pg")], capture_output=True, timeout=180, check=True)
         images = sorted(glob.glob(os.path.join(tmp, "pg*.png")))
         if not images:
             raise ValueError("page %d could not be turned into a picture" % page)
-        out = subprocess.run(["tesseract", images[0], "stdout", "-l", "eng"], capture_output=True, timeout=300, check=True)
-        return out.stdout.decode("utf-8", errors="ignore")
+        with open(images[0], "rb") as f:
+            return f.read()
+
+
+def _ocr_page(png):
+    out = subprocess.run(["tesseract", "stdin", "stdout", "-l", "eng"], input=png, capture_output=True, timeout=300,
+                         check=True)
+    return out.stdout.decode("utf-8", errors="ignore")
 
 
 def pdf_text(path):
-    """pdftotext keeps table columns; a page with no text layer is read by OCR. A page that fails stops the file."""
+    """pdftotext keeps table columns; a page with no text layer is read by OCR. A page that fails stops the file.
+    A scanned page (a picture with almost no text of its own) is read a second time and the two are compared."""
     raw = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, timeout=300,
                          check=True).stdout.decode("utf-8", errors="ignore")
     pages = raw.split("\f")
     if pages and not pages[-1].strip():
         pages = pages[:-1]
-    out, found = [], False
+    pictures = scans.picture_pages(path)
+    covered = scans.covered_pages(path, len(pages)) if pictures else set()
+    out, found, scanned = [], False, []                   # scanned: (index in out, png)
     for n, text in enumerate(pages, 1):
         text = text.strip()
-        if len(text) < MIN_PAGE_CHARS:
-            text = (_ocr_page(path, n).strip() or text)
-        found = found or bool(text)
-        out.append("[page %d]\n%s" % (n, text or "(no text on this page)"))
+        if n in covered or (n in pictures and len(text) < scans.OWN_TEXT):
+            png = _page_png(path, n)
+            first = text if len(text) >= scans.OWN_TEXT else (_ocr_page(png).strip() or text)
+            body = scans.second_reading(n, first, lambda: png, len(scanned))
+            scanned.append((len(out), png))
+            found = found or not body.endswith("(no text on this page)")
+        else:
+            if len(text) < MIN_PAGE_CHARS:
+                text = (_ocr_page(_page_png(path, n)).strip() or text)
+            found = found or bool(text)
+            body = text or "(no text on this page)"
+        out.append("[page %d]\n%s" % (n, body))
     if not found:
         raise ValueError("no readable text found (no text layer and OCR returned nothing)")
+    bodies = scans.check_fields([(out[i].partition("\n")[2], png) for i, png in scanned])
+    for (i, _), body in zip(scanned, bodies):
+        out[i] = "%s\n%s" % (out[i].partition("\n")[0], body)
     return "\n\n".join(out)
 
 

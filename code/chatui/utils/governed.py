@@ -300,6 +300,9 @@ def answer(model, question, history=None, pictures=None, extra_notes=(), answer_
             if kind == "answer":
                 text = with_computed_table(text, computed)
                 notes = notes + list(extra_notes)
+                if "[Scanned page " in str(documents):
+                    notes.append("Scanned pages were read by machine. A value can be placed against the wrong label or in a "
+                                 "blank field, and comparing figures does not show this: check forms and tables against the page.")
                 if notes:
                     text += "\n\n**Added by the Workbench (by code):**\n" + "\n".join("- " + n for n in notes)
                 text = safe_markdown(untraced_warning(text) + text)
