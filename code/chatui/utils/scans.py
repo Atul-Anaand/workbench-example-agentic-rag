@@ -5,6 +5,7 @@ The first reader (Tesseract) stays as the cross-check. Page pictures go only to 
 mode too. Needs only BC_GATEWAY_URL and BC_GATEWAY_TOKEN, so it can be copied to the standalone app as it is.
 The note wording matches bc-bridge/bc_readers.py: the gateway's trust receipt looks for "[Scanned page N: ...]"."""
 import base64
+import json
 import os
 import re
 import subprocess
@@ -91,9 +92,22 @@ def _compare(first, second):
 MAX_FIELD_PAGES = 10                 # third readings per file: about 40 s a page
 FIELD_PROMPT = ("This is a scanned page. If it is a form, write one line 'label: value' for every printed label, giving "
                 "what is written in that label's OWN cell. If the cell is empty write BLANK. Never take a value from a "
-                "neighbouring cell. Copy letters and digits exactly. One pair on each line and nothing else: no headings, no section "
-                "names. In a table of items, the item's own text is the label; never write column names such as Particulars or "
-                "Status. If the page has no labelled fields, write NONE.")
+                "neighbouring cell. Copy letters and digits exactly. No headings, no section names. In a table of items, the item's own text is the label; never write column names such as Particulars or "
+                "Status. If the page has no labelled fields, give an empty list.")
+# The model has put every pair on one line, so the shape is enforced, not only asked for.
+FIELD_SHAPE = {"type": "object", "required": ["fields"], "properties": {"fields": {"type": "array", "items": {
+    "type": "object", "required": ["label", "value"],
+    "properties": {"label": {"type": "string"}, "value": {"type": "string"}}}}}}
+
+
+def field_lines(content):
+    """One 'label: value' line per field. Raises ValueError if the reply is not the shape asked for."""
+    try:
+        rows = json.loads(content)["fields"]
+        one = lambda v: " ".join(str(v).split())
+        return "\n".join("%s: %s" % (one(r["label"]).rstrip(" :"), one(r["value"]) or "BLANK") for r in rows)
+    except (KeyError, TypeError, json.JSONDecodeError):
+        raise ValueError("BAD_FIELD_READING")
 
 
 def model_fields(png):
@@ -103,15 +117,34 @@ def model_fields(png):
         session.trust_env = False
         r = session.post(url + "/api/chat", json={
             "model": os.environ.get("BC_FIELD_MODEL", "qwen4-wb:latest"), "stream": False, "think": False,
-            "options": {"temperature": 0, "num_predict": 1500},
+            "format": FIELD_SHAPE, "options": {"temperature": 0, "num_predict": 3000},
             "messages": [{"role": "user", "content": FIELD_PROMPT, "images": [base64.b64encode(png).decode("ascii")]}]},
             timeout=900, allow_redirects=False)
     r.raise_for_status()
-    return r.json()["message"]["content"]
+    out = r.json()
+    if out.get("done_reason") == "length":
+        raise ValueError("PAGE_TOO_LONG")
+    return field_lines(out["message"]["content"])
 
 
-def _squash(s):
-    return re.sub(r"[^a-z0-9]", "", s.lower())
+def _tokens(s):
+    """Words, whole numbers and the marks that change a value, in order. Thousands commas go; decimal points stay. A
+    minus before or after a figure, and a figure in brackets (accounts), are all read as negative."""
+    s = re.sub(r"(?<=\d),(?=\d)", "", (s or "").lower()).replace("\u2212", "-")
+    s = re.sub(r"\(\s*(\d+(?:\.\d+)?)\s*(%?)\s*\)", r" -\1\2 ", s)
+    s = re.sub(r"(?<![a-z0-9.-])(\d+(?:\.\d+)?)-(?![a-z0-9])", r" -\1 ", s)
+    return re.findall(r"(?<![a-z0-9])-\d+(?:\.\d+)?|\d+(?:\.\d+)?|[a-z]+|[%<>+\u20b9$\u20ac\u00a3]", s)
+
+
+def _same_value(value, rest, labels):
+    """True only if the text after a label is exactly that value, or the value followed by the next label."""
+    next_label = lambda left: not left or any(left[:len(x)] == x for x in labels)
+    v, r = _tokens(value), _tokens(rest)
+    if not value:
+        return next_label(r)
+    if not v:                                          # a tick or a dash: compare as written
+        return " ".join(value.split()) == " ".join(rest.split())
+    return r[:len(v)] == v and next_label(r[len(v):])
 
 
 def field_differences(reading, fields):
@@ -132,39 +165,29 @@ def field_differences(reading, fields):
         label, value = label.strip(" *"), value.strip(" *|")
         if sep and re.search(r"[A-Za-z]{2}", label) and not re.match(r"(?i)(particulars|status)$|.*\bDEPT\b", label):
             pairs.append((label, "" if value.upper() in ("BLANK", "") else value))
-    labels = {_squash(a) for a, _ in pairs}
+    labels = [t for t in (_tokens(a) for a, _ in pairs) if t]
     lines = reading.split("\n")
-    used, found_at, differ, tabled = set(), [], [], 0
-    for label, value in pairs:
+    used, differ, tabled = [], [], 0
+    for label, value in sorted(pairs, key=lambda p: -len(p[0])):          # longest label claims its place first
         words = re.findall(r"[A-Za-z0-9]+", label)
         pattern = re.compile(r"(?i)(?<![A-Za-z])" + r"[^A-Za-z0-9]*".join(map(re.escape, words)) + r"(?![A-Za-z])")
-        hit = None
-        for n, line in enumerate(lines):
-            for m in pattern.finditer(line):
-                longer = any(n == k and m.start() >= a and m.end() <= b and (b - a) > (m.end() - m.start()) for k, a, b in found_at)
-                if (n, m.start()) not in used and not longer:
-                    hit = (n, m)
-                    break
-            if hit:
-                break
+        hit = next(((n, m) for n, line in enumerate(lines) for m in pattern.finditer(line)
+                    if not any(n == k and m.start() < end and start < m.end() for k, start, end in used)), None)
         shown = lambda v: "'%s'" % v if v else "blank"
         if not hit:
             differ.append("%s: one reader has %s, the other does not show this label" % (label, shown(value)))
             continue
         n, m = hit
-        used.add((n, m.start()))
-        found_at.append((n, m.start(), m.end()))
+        used.append((n, m.start(), m.end()))
         if lines[n].lstrip().startswith("|") or "<td" in lines[n]:
             tabled += 1                              # a table row is not a form field: cells are not compared here
             continue
-        rest = re.sub(r"^[\W_]+", "", lines[n][m.end():]).strip()     # a question ends in "?": that is not its answer
+        rest = re.sub(r"^[\s:?.=_|*)\]]+", "", lines[n][m.end():]).strip()   # drops a question's "?", keeps a minus sign
         if not rest and value:                       # the value may sit on the next line
             rest = next((x.strip() for x in lines[n + 1:n + 3] if x.strip()), "")
-        a, b = _squash(value), _squash(rest)
-        same = b.startswith(a) if a else (not b or any(b.startswith(x) for x in labels if x))
-        if not same:
+        if not _same_value(value, rest, labels):
             differ.append("%s: %s or %s" % (label, shown(rest[:90]), shown(value)))
-    return len(pairs) - tabled, differ
+    return len(pairs) - tabled, differ, tabled
 
 
 def check_fields(scanned, third=None):
@@ -179,12 +202,14 @@ def check_fields(scanned, third=None):
         else:
             try:
                 reading = (third or model_fields)(png)
-                compared, differ = field_differences(text.split("\n\n[Lines only the first reader")[0], reading)
+                compared, differ, tabled = field_differences(text.split("\n\n[Lines only the first reader")[0], reading)
                 if differ:
                     extra = ("Treat these fields as UNCONFIRMED and check them against the page: " + "; ".join(differ[:12])
                              + (" (and %d more)" % (len(differ) - 12) if len(differ) > 12 else ""))
                 elif compared:
                     extra = "%d labelled fields read the same by two readers" % compared
+                if tabled:
+                    extra += (". " if extra else "") + "Table cells were not cross-checked"
             except Exception as exc:
                 print("[OCR] field check failed: %s" % type(exc).__name__)
                 extra = "Fields on this page were not cross-checked, so check each value against its label"
@@ -193,7 +218,7 @@ def check_fields(scanned, third=None):
             text += "\n\n[Field-by-field reading of this page by another reader, not checked:]\n" + reading.strip()
         if extra:
             extra = extra.replace("[", "(").replace("]", ")").replace("\n", " ")
-            if "UNCONFIRMED" in extra or "not cross-checked" in extra:
+            if "UNCONFIRMED" in extra or "cross-checked" in extra:
                 head = head.replace("which agree on the figures", "which match on figures only")
             head = head[:-1] + " " + extra + ".]"
         out.append(head + "\n" + text)
