@@ -147,6 +147,24 @@ def _same_value(value, rest, labels):
     return r[:len(v)] == v and next_label(r[len(v):])
 
 
+def _label_pattern(label):
+    words = re.findall(r"[A-Za-z0-9]+", label)
+    return re.compile(r"(?i)(?<![A-Za-z])" + r"[^A-Za-z0-9]*".join(map(re.escape, words)) + r"(?![A-Za-z])")
+
+
+def _column_pairs(pairs, lines):
+    """Pairs whose label is a column heading: repeated in the field reading, but printed once, at the end of a line."""
+    names = [tuple(_tokens(label)) for _, label, _ in pairs]
+    found = []
+    for pair, name in zip(pairs, names):
+        if not name or names.count(name) < 2:
+            continue
+        hits = [(line, m) for line in lines for m in _label_pattern(pair[1]).finditer(line)]
+        if len(hits) == 1 and not hits[0][0][hits[0][1].end():].strip(" :|.*"):
+            found.append(pair)
+    return found
+
+
 def field_differences(reading, fields):
     """(fields compared, [differences], table fields, [(label, value, status)] in the order read).
     reading: the second reader's page text. fields: 'label: value' lines."""
@@ -171,9 +189,16 @@ def field_differences(reading, fields):
     labels = [t for t in (_tokens(a) for _, a, _ in pairs) if t]
     lines = reading.split("\n")
     used, differ, tabled = [], [], 0
-    for index, label, value in sorted(pairs, key=lambda p: -len(p[1])):          # longest label claims its place first
-        words = re.findall(r"[A-Za-z0-9]+", label)
-        pattern = re.compile(r"(?i)(?<![A-Za-z])" + r"[^A-Za-z0-9]*".join(map(re.escape, words)) + r"(?![A-Za-z])")
+    columns = _column_pairs(pairs, lines)
+    column_of = {}                                       # row's index -> the column value that shares its line
+    for index, label, value in columns:
+        before = [p for p in pairs if p[0] < index and p not in columns]
+        if before and value:
+            column_of[before[-1][0]] = (index, value)
+    seen_on_row, unchecked_columns = set(), 0
+    plain = [p for p in pairs if p not in columns]
+    for index, label, value in sorted(plain, key=lambda p: -len(p[1])):          # longest label claims its place first
+        pattern = _label_pattern(label)
         hit = next(((n, m) for n, line in enumerate(lines) for m in pattern.finditer(line)
                     if not any(n == k and m.start() < end and start < m.end() for k, start, end in used)), None)
         shown = lambda v: "'%s'" % v if v else "blank"
@@ -190,12 +215,27 @@ def field_differences(reading, fields):
         rest = re.sub(r"^[\s:?.=_|*)\]]+", "", lines[n][m.end():]).strip()   # drops a question's "?", keeps a minus sign
         if not rest and value:                       # the value may sit on the next line
             rest = next((x.strip() for x in lines[n + 1:n + 3] if x.strip()), "")
+        shared = False
+        if index in column_of:
+            column_index, column_value = column_of[index]
+            cut = re.sub(r"(?i)(?:^|[\s|]+)" + re.escape(column_value) + r"[\s.|]*$", "", rest)
+            if cut != rest:
+                rest, shared = cut.strip(), True
+                seen_on_row.add(column_index)
         if not _same_value(value, rest, labels):
             differ.append("%s: %s or %s" % (label, shown(rest[:90]), shown(value)))
             listed.append((index, label, value, "UNCONFIRMED: the page reading has %s" % shown(rest[:90])))
         else:
-            listed.append((index, label, value, "two readers agree"))
-    return len(pairs) - tabled, differ, tabled, [row[1:] for row in sorted(listed)]
+            listed.append((index, label, value,
+                           "same value; column not cross-checked" if shared else "two readers agree"))
+    for index, label, value in columns:
+        if not value or index in seen_on_row:
+            unchecked_columns += 1
+            listed.append((index, label, value, "column, not cross-checked"))
+        else:
+            differ.append("%s: '%s' is not on the same line in the page reading" % (label, value))
+            listed.append((index, label, value, "UNCONFIRMED: the page reading does not show this on the line"))
+    return len(pairs) - tabled - unchecked_columns, differ, tabled, [row[1:] for row in sorted(listed)]
 
 
 def check_fields(scanned, third=None):
@@ -218,6 +258,8 @@ def check_fields(scanned, third=None):
                     extra = "%d labelled fields read the same by two readers" % compared
                 if tabled:
                     extra += (". " if extra else "") + "Table cells were not cross-checked"
+                if any("column" in row[2] for row in listed):
+                    extra += (". " if extra else "") + "Which column a value sits in was not cross-checked"
             except Exception as exc:
                 print("[OCR] field check failed: %s" % type(exc).__name__)
                 extra = "Fields on this page were not cross-checked, so check each value against its label"
